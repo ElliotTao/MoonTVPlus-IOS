@@ -169,7 +169,7 @@ extension HLSFilter {
         async let before = probe(previous)
         async let first = probe(clips[range.lowerBound])
         async let after = probe(clips[range.upperBound])
-        guard let (a?, b?, c?) = await (before, first, after) else { return nil }
+        guard case let (a?, b?, c?) = await (before, first, after) else { return nil }
         let expected = a + previous.duration
         if abs(c - expected) < 0.5 && abs(b - expected) > 2 { return true }
         if abs(b - expected) < 0.5 && abs(c - expected - clips[range].reduce(0.0, { $0 + $1.duration })) < 0.5 {

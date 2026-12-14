@@ -20,7 +20,6 @@ struct PlayerScreen: View {
     @State private var preview: Double?
     @State private var origin = 0.0
     @State private var brightness: CGFloat?
-    @State private var hold = 0
     @State private var wasPortrait: Bool?
     private let choices: [Video]
     private let changed: (Video, Video) -> Void
@@ -53,8 +52,8 @@ struct PlayerScreen: View {
                 }
                 .transition(.opacity)
             }
-            if !hint.isEmpty {
-                Text(hint).font(.headline.monospacedDigit())
+            if engine.boosting || !hint.isEmpty {
+                Text(engine.boosting ? "▶▶  2× 倍速播放" : hint).font(.headline.monospacedDigit())
                     .padding(.horizontal, 22).padding(.vertical, 14)
                     .background(.black.opacity(0.76), in: Capsule())
                     .allowsHitTesting(false)
@@ -67,7 +66,8 @@ struct PlayerScreen: View {
         .task(id: revision) { await play() }
         .onReceive(timer, perform: tick)
         .onChange(of: phase) { value in
-            if value == .background { pressing(0); engine.pause(); reveal(true) }
+            if value != .active { engine.boosting = false }
+            if value == .background { engine.pause(); reveal(true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             if (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue {
@@ -127,7 +127,7 @@ struct PlayerScreen: View {
                     }
                 }
                 Section("手势") {
-                    Text("左右双击跳转 10 秒，长按连续跳转")
+                    Text("左右双击跳转 10 秒，长按临时 2 倍速")
                     Text("横滑定位，左侧调亮度，右侧调音量")
                 }
             } label: { icon("ellipsis.circle") }.accessibilityLabel("去广告与手势")
@@ -158,7 +158,7 @@ struct PlayerScreen: View {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3], id: \.self) { rate in
                         Button(String(format: "%g×", rate)) { engine.speed = Float(rate); reveal(true) }
                     }
-                } label: { Text(String(format: "%g×", Double(engine.speed))).frame(minWidth: 44, minHeight: 44) }
+                } label: { Text(String(format: "%g×", Double(engine.effectiveSpeed))).frame(minWidth: 44, minHeight: 44) }
                 Button {
                     engine.fill.toggle()
                     show(engine.fill ? "铺满屏幕" : "完整画面")
@@ -206,20 +206,9 @@ struct PlayerScreen: View {
         show((x < 0.5 ? "−10 秒   " : "+10 秒   ") + clock(engine.position))
     }
 
-    private func pressing(_ direction: Int) {
-        if direction == 0 {
-            if hold != 0 { hold = 0; commit() }
-        } else if engine.duration > 0 {
-            hold = direction
-            preview = engine.position
-            advance()
-        }
-    }
-
-    private func advance() {
-        let t = min(engine.duration, max(0, (preview ?? engine.position) + Double(hold) * 5))
-        preview = t
-        show((hold < 0 ? "快退   " : "快进   ") + clock(t))
+    private func pressing(_ down: Bool) {
+        hint = ""
+        engine.boosting = down && engine.playing
     }
 
     private func commit() {
@@ -253,7 +242,6 @@ struct PlayerScreen: View {
     private func tick(_ now: Date) {
         engine.tick()
         UIApplication.shared.isIdleTimerDisabled = engine.playing
-        if hold != 0 { advance() }
         if !hint.isEmpty && now >= clearAt { hint = "" }
         if engine.playing && controls && !engine.loading && preview == nil && now >= hideAt { reveal(false) }
     }
@@ -262,7 +250,6 @@ struct PlayerScreen: View {
         engine.stop()
         resume = start
         target = source
-        hold = 0
         preview = nil
         hint = ""
         reveal(true)

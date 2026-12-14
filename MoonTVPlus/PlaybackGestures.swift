@@ -3,7 +3,7 @@ import SwiftUI
 struct PlaybackGestures: UIViewRepresentable {
     var tap: () -> Void
     var doubleTap: (CGFloat) -> Void
-    var hold: (Int) -> Void
+    var hold: (Bool) -> Void
     var drag: (Action, CGFloat, UIGestureRecognizer.State) -> Void
     enum Action { case seek, brightness, volume }
 
@@ -38,10 +38,9 @@ struct PlaybackGestures: UIViewRepresentable {
             parent.doubleTap(g.location(in: view).x / max(view.bounds.width, 1))
         }
         @objc func press(_ g: UILongPressGestureRecognizer) {
-            guard let view = g.view else { return }
             if g.state == .began {
-                parent.hold(g.location(in: view).x < view.bounds.midX ? -1 : 1)
-            } else if g.state != .changed { parent.hold(0) }
+                parent.hold(true)
+            } else if g.state != .changed { parent.hold(false) }
         }
         @objc func pan(_ g: UIPanGestureRecognizer) {
             guard let view = g.view else { return }

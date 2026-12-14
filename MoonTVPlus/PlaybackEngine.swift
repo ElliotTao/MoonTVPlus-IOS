@@ -12,7 +12,9 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
     @Published private(set) var status = ""
     @Published var failure: String?
     @Published var fill = false { didSet { player?.contentMode = fill ? .scaleAspectFill : .scaleAspectFit } }
-    @Published var speed: Float = 1 { didSet { player?.playbackRate = speed } }
+    @Published var speed: Float = 1 { didSet { player?.playbackRate = effectiveSpeed } }
+    @Published var boosting = false { didSet { player?.playbackRate = effectiveSpeed } }
+    var effectiveSpeed: Float { boosting ? 2 : speed }
     @Published var volume: Float = 1 { didSet { player?.playbackVolume = volume } }
 
     private var player: (any MediaPlayerProtocol)?
@@ -88,6 +90,7 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
 
     func stop() {
         releasePlayer()
+        boosting = false
         plan = nil
         playing = false
         position = 0
@@ -121,6 +124,7 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
     }
 
     func pause() {
+        boosting = false
         playing = false
         player?.pause()
     }
@@ -142,7 +146,7 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
 
     func readyToPlay(player: some MediaPlayerProtocol) {
         guard player === self.player else { return }
-        player.playbackRate = speed
+        player.playbackRate = effectiveSpeed
         player.playbackVolume = volume
         tick()
         if resumeAt > 0, duration > resumeAt {
@@ -161,6 +165,7 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
         guard player === self.player else { return }
         if error != nil || !player.isReadyToPlay { recover(); return }
         ended = true
+        boosting = false
         playing = false
         loading = false
     }

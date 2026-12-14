@@ -2,6 +2,19 @@ import XCTest
 @testable import MoonTVPlus
 
 final class HLSFilterTests: XCTestCase {
+    @MainActor
+    func testHoldRestoresSelectedRate() {
+        let engine = PlaybackEngine()
+        engine.speed = 1.25
+        engine.boosting = true
+        XCTAssertEqual(engine.effectiveSpeed, 2)
+        engine.boosting = false
+        XCTAssertEqual(engine.effectiveSpeed, 1.25)
+        engine.boosting = true
+        engine.stop()
+        XCTAssertEqual(engine.effectiveSpeed, 1.25)
+    }
+
     let base = URL(string: "https://cdn.example/a/video.m3u8")!
 
     func list(_ ds: [Double]) -> [String] {

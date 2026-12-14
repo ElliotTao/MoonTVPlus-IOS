@@ -169,7 +169,8 @@ struct SettingsView: View {
                     }
                     Section("播放手势") {
                         LabeledContent("左右双击", value: "快退或快进 10 秒")
-                        LabeledContent("长按两侧或横滑", value: "松开跳转")
+                        LabeledContent("左右任一侧长按", value: "临时 2 倍速")
+                        LabeledContent("横滑", value: "松开跳转")
                         LabeledContent("左右两侧竖滑", value: "亮度与播放器音量")
                         Link("KSPlayer 2.3.4 · GPLv3", destination: URL(string: "https://github.com/kingslay/KSPlayer/tree/2.3.4")!)
                     }
