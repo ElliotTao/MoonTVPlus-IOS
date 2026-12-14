@@ -90,7 +90,7 @@ struct HLSFilter {
         guard n >= 60 else { return [] }
         let ds = clips.map(\.duration)
         let typical = ds.sorted()[n / 2]
-        let rates = [25.0, 30, 24, 30000 / 1001, 24000 / 1001]
+        let rates: [Double] = [25, 30, 24, 30000.0 / 1001, 24000.0 / 1001]
         func fits(_ d: Double, _ fps: Double) -> Bool { abs(d - (d * fps).rounded() / fps) <= 0.00055 }
         let scores = rates.map { fps in ds.filter { fits($0, fps) }.count }
         var ranges = [Range<Int>]()
@@ -121,7 +121,7 @@ struct HLSFilter {
             while end < n && regular(ds[end]) { end += 1 }
             guard end - i >= (deep ? 3 : 4), end + 8 < n, varied(i - 8) else { continue }
             if ds[end] >= typical * 0.85, ds[end] < typical - 0.02, !regular(ds[end+1]),
-               varied(end + 1), [15.0, 20, 30].contains(where: { abs(clips[end+1].start - t - $0) <= 0.25 }) {
+               varied(end + 1), [15.0, 20.0, 30.0].contains(where: { abs(clips[end+1].start - t - $0) <= 0.25 }) {
                 ranges.append(i..<(end+1))
             } else if deep, varied(end), (10...45).contains(clips[end].start - t) {
                 ranges.append(i..<end)
