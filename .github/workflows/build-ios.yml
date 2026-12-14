@@ -38,7 +38,12 @@ jobs:
                      if "iOS-18-" in runtime for d in devices[runtime]
                      if d["name"].startswith("iPhone")))')
           xcodebuild test -project MoonTVPlus.xcodeproj -scheme MoonTVPlus \
-            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            2>&1 | tee "$RUNNER_TEMP/tests.log" || {
+              grep -E 'error:|failed \(' "$RUNNER_TEMP/tests.log" | head -10 | sed 's/^/::error::/'
+              exit 1
+            }
+          awk '/Executed .* tests/ { summary=$0 } END { print summary }' "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build unsigned device app
         run: |
@@ -51,19 +56,20 @@ jobs:
       - name: Package and verify IPA
         run: |
           set -euo pipefail
+          trap 'echo "::error::Packaging failed at $BASH_COMMAND"' ERR
           cd build
           mkdir Payload
           ditto Build/Products/Release-iphoneos/MoonTVPlus.app Payload/MoonTVPlus.app
           version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/MoonTVPlus.app/Info.plist)
           ipa="MoonTVPlus-v${version}-unsigned.ipa"
-          ditto -c -k --norsrc --keepParent Payload "$ipa"
+          zip -qry "$ipa" Payload
           unzip -q "$ipa" -d check
           app=check/Payload/MoonTVPlus.app
           plutil -lint "$app/Info.plist"
-          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
-          executable=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
+          executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Info.plist")
           test -x "$app/$executable"
-          xcrun lipo -verify_arch arm64 "$app/$executable"
+          xcrun lipo "$app/$executable" -verify_arch arm64
           shasum -a 256 "$ipa" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA

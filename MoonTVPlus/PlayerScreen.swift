@@ -74,7 +74,7 @@ struct PlayerScreen: View {
     private var sourceMenu: some View {
         Menu {
             ForEach(choices) { choice in Button(choice.sourceName) { switchTo(choice) } }
-            if choices.count < 2 { Button("返回搜索选择其他影片") { dismiss() } }
+            if choices.count < 2 { Button("返回详情") { dismiss() } }
         } label: {
             Label("换源", systemImage: "arrow.triangle.2.circlepath").fixedSize()
         }
@@ -113,14 +113,14 @@ struct PlayerScreen: View {
             let audio = AVAudioSession.sharedInstance()
             try audio.setCategory(.playback, mode: .moviePlayback)
             try audio.setActive(true)
-            let options: [String: Any]
+            var options: [String: Any] = [AVURLAssetHTTPUserAgentKey: "MoonTVPlus APP/1.0 (iOS)"]
+            let vodPath = account.server.appendingPathComponent("api/proxy/vod").path + "/"
+            let cookiePath = url.path.hasPrefix(vodPath) ? vodPath : url.path
             if url.host == account.server.host && url.scheme == "https" && url.port == account.server.port,
                url.path.contains("/api/"), !url.path.hasSuffix("/api/proxy-m3u8"),
                let cookie = HTTPCookie(properties: [.name: "auth", .value: account.token,
-                                                     .domain: url.host ?? "", .path: url.path, .secure: "TRUE"]) {
-                options = [AVURLAssetHTTPCookiesKey: [cookie]]
-            } else {
-                options = [:]
+                                                     .originURL: account.server, .path: cookiePath, .secure: "TRUE"]) {
+                options[AVURLAssetHTTPCookiesKey] = [cookie]
             }
             let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
             observation = item.publisher(for: \.status)
