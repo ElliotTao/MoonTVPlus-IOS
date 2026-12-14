@@ -38,7 +38,8 @@ struct PlayerScreen: View {
             Color.black.ignoresSafeArea()
             VideoSurface(surface: engine.surface).ignoresSafeArea()
             PlaybackGestures(tap: { reveal(!controls) }, doubleTap: doubleTap, hold: pressing, drag: drag)
-                .ignoresSafeArea()
+                .padding(.top, controls || engine.failure != nil ? 56 : 0)
+                .padding(.bottom, controls ? 92 : 0)
             if let message = engine.failure {
                 RetryView(message: message) { switchTo(target) }
             } else if engine.loading && hint.isEmpty {
@@ -50,6 +51,7 @@ struct PlayerScreen: View {
                     Spacer()
                     if engine.failure == nil { bottom }
                 }
+                .zIndex(1)
                 .transition(.opacity)
             }
             if engine.boosting || !hint.isEmpty {
@@ -97,7 +99,7 @@ struct PlayerScreen: View {
 
     private var top: some View {
         HStack(spacing: 8) {
-            Button { dismiss() } label: { icon("chevron.down") }.accessibilityLabel("返回详情")
+            Button { engine.pause(); dismiss() } label: { Image(systemName: "chevron.left").font(.title2).frame(width: 52, height: 52).contentShape(Rectangle()) }.accessibilityLabel("返回详情")
             VStack(alignment: .leading, spacing: 3) {
                 Text(video.title).font(.headline)
                 Text([video.sourceName, video.episodeName(index), engine.status].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -223,7 +225,7 @@ struct PlayerScreen: View {
         case .seek:
             guard engine.duration > 0 else { return }
             if state == .began { origin = engine.position }
-            let value = min(engine.duration, max(0, origin + Double(delta) * min(engine.duration, 180)))
+            let value = min(engine.duration, max(0, origin + Double(min(1, max(-1, delta))) * min(engine.duration, 180)))
             preview = value
             show(clock(value) + " / " + clock(engine.duration))
             if state == .ended { commit() }

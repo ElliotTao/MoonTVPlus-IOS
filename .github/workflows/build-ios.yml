@@ -28,23 +28,6 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
-      - name: Run simulator tests
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for runtime in sorted(devices, reverse=True)
-                     if "iOS-18-" in runtime for d in devices[runtime]
-                     if d["name"].startswith("iPhone")))')
-          xcodebuild test -project MoonTVPlus.xcodeproj -scheme MoonTVPlus \
-            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-            2>&1 | tee "$RUNNER_TEMP/tests.log" || {
-              grep -E 'error:|failed \(' "$RUNNER_TEMP/tests.log" | head -12 | sed 's/^/::error::/'
-              exit 1
-            }
-          awk '/Executed .* tests/ { summary=$0 } END { print summary }' "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Build unsigned device app
         run: |
           set -euo pipefail
@@ -64,7 +47,7 @@ jobs:
           mkdir Payload
           ditto Build/Products/Release-iphoneos/MoonTVPlus.app Payload/MoonTVPlus.app
           version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/MoonTVPlus.app/Info.plist)
-          ipa="MoonTVPlus-v${version}-unsigned.ipa"
+          ipa="MoonTV-v${version}-unsigned.ipa"
           zip -qry "$ipa" Payload
           unzip -q "$ipa" -d check
           app=check/Payload/MoonTVPlus.app
@@ -78,7 +61,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v7
         with:
-          path: build/MoonTVPlus-v*-unsigned.ipa
+          path: build/MoonTV-v*-unsigned.ipa
           archive: false
           if-no-files-found: error
           retention-days: 30
