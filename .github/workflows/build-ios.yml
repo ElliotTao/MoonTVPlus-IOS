@@ -40,7 +40,7 @@ jobs:
           xcodebuild test -project MoonTVPlus.xcodeproj -scheme MoonTVPlus \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             2>&1 | tee "$RUNNER_TEMP/tests.log" || {
-              grep -E 'error:|failed \(' "$RUNNER_TEMP/tests.log" | head -10 | sed 's/^/::error::/'
+              grep -E 'error:|failed \(' "$RUNNER_TEMP/tests.log" | head -12 | sed 's/^/::error::/'
               exit 1
             }
           awk '/Executed .* tests/ { summary=$0 } END { print summary }' "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
@@ -51,7 +51,10 @@ jobs:
           xcodebuild build -project MoonTVPlus.xcodeproj -scheme MoonTVPlus \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER"
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" 2>&1 | tee "$RUNNER_TEMP/app.log" || {
+              grep -E 'error:|Undefined symbols|ld: ' "$RUNNER_TEMP/app.log" | head -12 | sed 's/^/::error::/'
+              exit 1
+            }
 
       - name: Package and verify IPA
         run: |

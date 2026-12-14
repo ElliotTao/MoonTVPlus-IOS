@@ -1,0 +1,72 @@
+import XCTest
+@testable import MoonTVPlus
+
+final class HLSFilterTests: XCTestCase {
+    let base = URL(string: "https://cdn.example/a/video.m3u8")!
+
+    func list(_ ds: [Double]) -> [String] {
+        var lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:8"]
+        for (i, d) in ds.enumerated() {
+            if i % 5 == 0 { lines.append("#EXT-X-DISCONTINUITY") }
+            lines += ["#EXTINF:\(d),", "\(i).ts?sig=x%2By"]
+        }
+        return lines + ["#EXT-X-ENDLIST"]
+    }
+
+    func testCadenceAndMinuteBreaks() throws {
+        let normal = Array(repeating: [3.16, 4.28, 4.0, 4.0, 4.56], count: 126).flatMap { $0 }
+        var first = normal
+        first.insert(contentsOf: [4.866667, 3.333333, 5.6, 2.866667, 2.966667], at: 89)
+        first.insert(contentsOf: [6.033333, 3.333333, 5.766667, 2.233333], at: 424)
+        let a = try XCTUnwrap(HLSFilter(list(first), base: base))
+        XCTAssertEqual(a.candidates(deep: false), [89..<94, 424..<428])
+        let out = try XCTUnwrap(a.render(removing: a.candidates(deep: false)))
+        XCTAssertEqual(out.seconds, 37, accuracy: 0.001)
+        XCTAssertTrue(out.text.contains("https://cdn.example/a/94.ts?sig=x%2By"))
+        XCTAssertFalse(out.text.contains("a/91.ts"))
+        var second = normal
+        second.replaceSubrange(145..<150, with: [5.24, 4, 5.64, 3.44, 1.68])
+        second.insert(contentsOf: [4, 4, 4, 4, 3.88], at: 150)
+        let b = try XCTUnwrap(HLSFilter(list(second), base: base))
+        XCTAssertEqual(b.candidates(deep: false), [150..<155])
+        XCTAssertEqual(try XCTUnwrap(b.render(removing: [150..<155])).seconds, 19.88, accuracy: 0.001)
+        let clean = try XCTUnwrap(HLSFilter(list(normal), base: base))
+        XCTAssertNil(clean.render(removing: clean.candidates(deep: false)))
+    }
+
+    func testMasterAndExclusions() {
+        let master = ["#EXTM3U", "#EXT-X-STREAM-INF:BANDWIDTH=50", "lo.m3u8",
+                      "#EXT-X-STREAM-INF:BANDWIDTH=120", "hi.m3u8"]
+        XCTAssertEqual(HLSFilter.variant(master, base: base)?.path, "/a/hi.m3u8")
+        XCTAssertNil(HLSFilter(master, base: base))
+        XCTAssertNil(HLSFilter(Array(list([4]).dropLast()), base: base))
+        for tag in ["#EXT-X-KEY:METHOD=AES-128", "#EXT-X-BYTERANGE:16", "#EXT-X-MAP:URI=\"init.mp4\""] {
+            var lines = list([4, 4])
+            lines.insert(tag, at: 1)
+            XCTAssertNil(HLSFilter(lines, base: base))
+        }
+    }
+
+    func testVideoPTS() throws {
+        var packet = [UInt8](repeating: 0, count: 188)
+        packet.replaceSubrange(0..<18, with: [0x47,0x40,0,0x10, 0,0,1,0xe0,0,0,0x80,0x80,5,0x21,0,5,0xbf,0x21])
+        XCTAssertEqual(try XCTUnwrap(HLSFilter.videoPTS(packet)), 1, accuracy: 0.0001)
+        packet[7] = 0xc0
+        XCTAssertNil(HLSFilter.videoPTS(packet))
+        XCTAssertNil(HLSFilter.videoPTS([]))
+    }
+
+    func testLoopbackAndAuthScope() async throws {
+        let text = "#EXTM3U\n#EXT-X-ENDLIST\n"
+        let server = try PlaylistServer(text)
+        let url = try await server.start()
+        XCTAssertEqual(url.host, "127.0.0.1")
+        let (data, _) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), text)
+        withExtendedLifetime(server) {}
+        let account = Account(server: URL(string: "https://tv.example")!, username: "", token: "demo", proxyToken: "")
+        XCTAssertNil(PlaybackPlan(url: base, account: account).cookie)
+        let vod = account.server.appendingPathComponent("api/proxy/vod/m3u8")
+        XCTAssertEqual(PlaybackPlan(url: vod, account: account).cookie?.path, "/api/proxy/vod/")
+    }
+}

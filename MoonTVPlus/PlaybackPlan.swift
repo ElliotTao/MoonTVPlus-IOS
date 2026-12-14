@@ -1,0 +1,180 @@
+import Foundation
+import Network
+
+// Serve only a single immutable playlist on a random loopback port. All media
+// still comes from its original URL. Never forward arbitrary requests.
+final class PlaylistServer {
+    private let listener: NWListener
+    private let route = "/\(UUID().uuidString).m3u8"
+    private let queue = DispatchQueue(label: "MoonTVPlus.playlist")
+
+    init(_ playlist: String) throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: params)
+        let route = self.route
+        let queue = self.queue
+        let content = Data(playlist.utf8)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 8) { connection.cancel() }
+            Self.receive(connection, route: route, content: content, pending: Data())
+        }
+    }
+
+    private static func receive(_ connection: NWConnection, route: String, content: Data, pending: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, done, error in
+            guard let data, error == nil, pending.count + data.count <= 16384 else {
+                connection.cancel()
+                return
+            }
+            let buffer = pending + data
+            let request = String(decoding: buffer, as: UTF8.self)
+            guard request.contains("\r\n\r\n") else {
+                if done { connection.cancel() }
+                else { receive(connection, route: route, content: content, pending: buffer) }
+                return
+            }
+            let head = request.hasPrefix("HEAD \(route) HTTP/")
+            guard head || request.hasPrefix("GET \(route) HTTP/") else { connection.cancel(); return }
+            var response = Data(("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n" +
+                "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: \(content.count)\r\n\r\n").utf8)
+            if !head { response.append(content) }
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    func start() async throws -> URL {
+        listener.start(queue: queue)
+        for _ in 0..<50 {
+            if let port = listener.port, let url = URL(string: "http://127.0.0.1:\(port.rawValue)\(route)") { return url }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    deinit { listener.cancel() }
+}
+
+struct PlaybackPlan {
+    let original: URL
+    let cookie: HTTPCookie?
+    var filtered: URL?
+    var server: PlaylistServer?
+    var removed = 0.0
+
+    init(url: URL, account: Account) {
+        original = url
+        let path = account.server.appendingPathComponent("api/proxy/vod").path + "/"
+        if url.scheme == "https", url.host == account.server.host, url.port == account.server.port,
+           url.path.contains("/api/"), !url.path.hasSuffix("/api/proxy-m3u8") {
+            cookie = HTTPCookie(properties: [.name: "auth", .value: account.token, .originURL: account.server,
+                                             .path: url.path.hasPrefix(path) ? path : url.path, .secure: "TRUE"])
+        } else { cookie = nil }
+    }
+
+    static func make(url: URL, account: Account, mode: FilterMode) async -> PlaybackPlan {
+        var result = PlaybackPlan(url: url, account: account)
+        let path = url.path.lowercased()
+        guard mode != .standard, path.hasSuffix(".m3u8") || path.hasSuffix("/proxy-m3u8") ||
+                path.hasSuffix("/m3u8") || path.contains("/m3u8/") else { return result }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpAdditionalHeaders = ["User-Agent": "MoonTVPlus APP/1.0 (iOS)"]
+        config.timeoutIntervalForResource = 6
+        config.urlCache = nil
+        if let cookie = result.cookie { config.httpCookieStorage?.setCookie(cookie) }
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        do {
+            var next = url
+            var seen = Set<URL>()
+            for _ in 0..<4 {
+                guard seen.insert(next).inserted else { break }
+                var request = URLRequest(url: next)
+                if next.host == account.server.host, next.path.hasSuffix("/api/proxy/vod/m3u8") {
+                    request.setValue(account.server.absoluteString, forHTTPHeaderField: "Referer")
+                }
+                let (bytes, response) = try await session.bytes(for: request)
+                guard let base = response.url, (response as? HTTPURLResponse)?.statusCode == 200 else { break }
+                var data = Data()
+                for try await byte in bytes {
+                    if data.count >= 2_097_152 { return result }
+                    data.append(byte)
+                }
+                let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+                    .map { String($0).trimmed }.filter { !$0.isEmpty }
+                if let child = HLSFilter.variant(lines, base: base) { next = child; continue }
+                guard let list = HLSFilter(lines, base: base) else { break }
+                var cuts = list.candidates(deep: false)
+                if mode == .deep {
+                    let extra = list.candidates(deep: true).filter { !cuts.contains($0) }
+                    // A maximum of four additional triplets; do not scan every segment.
+                    let checks = Array((cuts + extra).prefix(4))
+                    await withTaskGroup(of: (Range<Int>, Bool?).self) { group in
+                        for range in checks {
+                            group.addTask { (range, await list.confirm(range, session: session)) }
+                        }
+                        for await (range, confirmed) in group {
+                            if confirmed == false { cuts.removeAll { $0 == range } }
+                            if confirmed == true && !cuts.contains(range) { cuts.append(range) }
+                        }
+                    }
+                }
+                guard let filtered = list.render(removing: cuts) else { break }
+                let server = try PlaylistServer(filtered.text)
+                result.filtered = try await server.start()
+                result.server = server
+                result.removed = filtered.seconds
+                break
+            }
+        } catch { return result }
+        return result
+    }
+}
+
+extension HLSFilter {
+    // Video PES header in a TS payload-unit-start packet. The 33-bit clock
+    // uses 90 kHz ticks, split by three marker bits.
+    static func videoPTS(_ bytes: [UInt8]) -> Double? {
+        guard bytes.count >= 188 else { return nil }
+        for i in stride(from: 0, through: bytes.count - 188, by: 188) {
+            guard bytes[i] == 0x47, bytes[i+1] & 0x40 != 0, bytes[i+3] & 0x10 != 0 else { continue }
+            let p = i + 4 + (bytes[i+3] & 0x20 == 0 ? 0 : Int(bytes[i+4]) + 1)
+            guard p + 14 <= i + 188, bytes[p] == 0, bytes[p+1] == 0, bytes[p+2] == 1,
+                  bytes[p+3] & 0xf0 == 0xe0, bytes[p+7] & 0x80 != 0, bytes[p+8] >= 5 else { continue }
+            let high = Int(bytes[p+9] & 14) << 29
+            let mid = (Int(bytes[p+10]) << 22) | (Int(bytes[p+11] & 254) << 14)
+            let low = (Int(bytes[p+12]) << 7) | Int(bytes[p+13] >> 1)
+            return Double(high | mid | low) / 90000
+        }
+        return nil
+    }
+
+    func confirm(_ range: Range<Int>, session: URLSession) async -> Bool? {
+        func probe(_ clip: Clip) async -> Double? {
+            var request = URLRequest(url: clip.url, timeoutInterval: 3)
+            request.setValue("bytes=0-16383", forHTTPHeaderField: "Range")
+            guard let (stream, response) = try? await session.bytes(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 206 else { return nil }
+            var buffer = [UInt8]()
+            do {
+                for try await byte in stream {
+                    buffer.append(byte)
+                    if buffer.count >= 16384 { break }
+                }
+            } catch { return nil }
+            return Self.videoPTS(buffer)
+        }
+        let previous = clips[range.lowerBound - 1]
+        async let before = probe(previous)
+        async let first = probe(clips[range.lowerBound])
+        async let after = probe(clips[range.upperBound])
+        guard let (a?, b?, c?) = await (before, first, after) else { return nil }
+        let expected = a + previous.duration
+        if abs(c - expected) < 0.5 && abs(b - expected) > 2 { return true }
+        if abs(b - expected) < 0.5 && abs(c - expected - clips[range].reduce(0.0, { $0 + $1.duration })) < 0.5 {
+            return false
+        }
+        return nil
+    }
+}

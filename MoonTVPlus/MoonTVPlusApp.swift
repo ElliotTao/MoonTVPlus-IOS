@@ -137,6 +137,8 @@ struct LoginView: View {
 }
 
 struct SettingsView: View {
+    @AppStorage("filterMode") private var mode = FilterMode.enhanced
+    @State private var selectedMode = FilterMode.enhanced
     @EnvironmentObject private var api: MoonAPI
     @Environment(\.dismiss) private var dismiss
     @State private var token = ""
@@ -154,7 +156,22 @@ struct SettingsView: View {
                         SecureField("代理 Token（选填）", text: $token)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     } footer: {
-                        Text("仅在服务器启用 M3U8 代理鉴权时填写。去广告规则由服务器管理。")
+                        Text("仅在服务器启用 M3U8 代理鉴权时填写。")
+                    }
+                    Section {
+                        Picker("本机去广告", selection: $selectedMode) {
+                            ForEach(FilterMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                    } header: {
+                        Text("本机去广告")
+                    } footer: {
+                        Text("标准沿用原始播放列表。增强会识别疑似插播。深度还会读取部分分片核对时间戳，可能延长起播时间。误跳正片时可切回标准。")
+                    }
+                    Section("播放手势") {
+                        LabeledContent("左右双击", value: "快退或快进 10 秒")
+                        LabeledContent("长按两侧或横滑", value: "松开跳转")
+                        LabeledContent("左右两侧竖滑", value: "亮度与播放器音量")
+                        Link("KSPlayer 2.3.4 · GPLv3", destination: URL(string: "https://github.com/kingslay/KSPlayer/tree/2.3.4")!)
                     }
                     if let failure { Text(failure).foregroundStyle(.orange) }
                     Button("退出登录", role: .destructive) {
@@ -170,12 +187,16 @@ struct SettingsView: View {
                     Button("保存") {
                         do {
                             try api.updateProxyToken(token)
+                            mode = selectedMode
                             dismiss()
                         } catch { failure = error.localizedDescription }
                     }
                 }
             }
-            .onAppear { token = api.account?.proxyToken ?? "" }
+            .onAppear {
+                token = api.account?.proxyToken ?? ""
+                selectedMode = mode
+            }
         }
     }
 }
