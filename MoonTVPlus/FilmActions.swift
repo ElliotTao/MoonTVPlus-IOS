@@ -1,0 +1,271 @@
+import SwiftUI
+
+enum Page: Hashable {
+    case detail(Film), search(String)
+}
+
+struct CoverAction {
+    let film: Film
+    let compactOnly: Bool
+}
+
+struct PlaybackRequest: Identifiable {
+    let id = UUID()
+    let video: Video
+    let index: Int
+    let seconds: Double
+    let choices: [Video]
+}
+
+@MainActor
+final class Router: ObservableObject {
+    @Published var pages: [Page] = []
+    @Published var action: CoverAction?
+    @Published var playback: PlaybackRequest?
+    @Published var preparing = false
+    private var task: Task<Void, Never>?
+
+    func close() {
+        withAnimation(.easeOut(duration: 0.2)) { action = nil }
+    }
+
+    func cancel() {
+        task?.cancel()
+        preparing = false
+    }
+
+    func play(_ film: Film, library: Library) {
+        close()
+        cancel()
+        preparing = true
+        task = Task {
+            let record = library.history(film)
+            let api = library.api
+            do {
+                var choices = film.sources
+                let first: Video
+                if let saved = record?.film.first { first = saved }
+                else if let known = film.first { first = known }
+                else {
+                    choices = try await api.sources(for: film)
+                    guard let found = choices.first else { throw AppError.message("未找到匹配来源") }
+                    first = found
+                }
+                let video = try await api.detail(first)
+                try Task.checkCancellation()
+                let index = record?.entry.episode ?? 0
+                guard video.episodes.indices.contains(index) else { throw AppError.message("该集已不可用") }
+                if !choices.contains(where: { $0.id == first.id }) { choices.insert(first, at: 0) }
+                preparing = false
+                playback = PlaybackRequest(video: video, index: index, seconds: record?.entry.play_time ?? 0, choices: choices)
+            } catch {
+                guard !Task.isCancelled else { return }
+                preparing = false
+                if pages.last != .detail(film) { pages.append(.detail(film)) }
+            }
+        }
+    }
+}
+
+struct CoverLink<Content: View>: View {
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var library: Library
+    let film: Film
+    var resume = false
+    var compactOnly = false
+    var tap: (() -> Void)?
+    @ViewBuilder let content: () -> Content
+    @GestureState private var pressed = false
+
+    private func open() {
+        if let tap { tap() }
+        else if resume { router.play(film, library: library) }
+        else { router.pages.append(.detail(film)) }
+    }
+
+    private func actions() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) {
+            router.action = CoverAction(film: film, compactOnly: compactOnly)
+        }
+    }
+
+    var body: some View {
+        content()
+            .contentShape(Rectangle())
+            .scaleEffect(pressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.14), value: pressed)
+            .gesture(LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
+                .updating($pressed) { value, state, _ in state = value }
+                .onEnded { _ in actions() }
+                .exclusively(before: TapGesture().onEnded { open() }))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(film.title)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open() }
+            .accessibilityAction(named: "更多操作") { actions() }
+    }
+}
+
+struct CreditsView: View {
+    let info: Credits
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if !info.director.isEmpty { names("导演", info.director) }
+            if !info.cast.isEmpty { names("主演", info.cast) }
+            if !info.intro.isEmpty {
+                Text("剧情简介").font(.headline)
+                Text(info.intro).font(.system(size: 15)).lineSpacing(6).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func names(_ label: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label).foregroundStyle(.secondary).fixedSize()
+            Text(text).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        }.font(.subheadline)
+    }
+}
+
+private struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+struct ActionPanel: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var router: Router
+    let item: CoverAction
+    @State private var expanded = false
+    @State private var offset: CGFloat = 0
+    @State private var startedAtTop: Bool?
+    @State private var credits: Credits?
+    @State private var confirm = false
+    @State private var busy = false
+    @State private var failure: String?
+    private var film: Film { item.film }
+    private var record: SavedFilm? { library.history(film) }
+    private var collected: Bool { library.favorite(film) != nil }
+
+    var body: some View {
+        GeometryReader { box in
+            let height = box.size.height
+            let safe = box.safeAreaInsets.bottom
+            let compact = min(height * 0.75, max(height / 3, (record == nil ? 154 : 198) + safe + (item.compactOnly ? 0 : 36)))
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.38).ignoresSafeArea().onTapGesture { router.close() }
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            header(width: box.size.width, compact: compact - safe)
+                            if expanded {
+                                Divider()
+                                if let credits {
+                                    if credits.empty { Text("暂无影片资料").foregroundStyle(.secondary) }
+                                    else { CreditsView(info: credits) }
+                                } else { ProgressView() }
+                            }
+                        }
+                        .padding(.horizontal, 20).padding(.vertical, 16)
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: ScrollOffsetKey.self, value: geo.frame(in: .named("panel")).minY)
+                        })
+                    }
+                    .coordinateSpace(name: "panel")
+                    .onPreferenceChange(ScrollOffsetKey.self) { offset = $0 }
+                    if !expanded && !item.compactOnly {
+                        Button { resize(true) } label: {
+                            Image(systemName: "chevron.down").foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 36).contentShape(Rectangle())
+                        }.accessibilityLabel("展开影片资料")
+                    }
+                }
+                .padding(.bottom, safe)
+                .frame(maxWidth: 620)
+                .frame(height: expanded ? height * 0.75 : compact)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .contentShape(Rectangle())
+                .simultaneousGesture(drag)
+                .transition(.move(edge: .bottom))
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .task(id: expanded) {
+            guard expanded, credits == nil else { return }
+            let result = await library.api.credits(for: film)
+            if !Task.isCancelled { credits = result }
+        }
+        .confirmationDialog("删除这条播放记录？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("删除记录", role: .destructive) {
+                if let record { perform { try await library.remove(record.id) } }
+            }
+        }
+        .alert("操作失败", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("好") { failure = nil }
+        } message: { Text(failure ?? "") }
+    }
+
+    private func header(width: CGFloat, compact: CGFloat) -> some View {
+        let count = record?.entry.total_episodes ?? 0
+        let current = record?.entry.index ?? 1
+        let suffix = count > 0 ? "\(current)/\(count)" : ""
+        return HStack(alignment: .center, spacing: 18) {
+            Poster(film: film).frame(width: min(130, min(width * 0.29, max(76, (compact - (item.compactOnly ? 34 : 70)) / 1.5))))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(film.title).font(.system(size: 18, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+                row("play", record == nil ? "播放" : "继续播放", suffix) { router.play(film, library: library) }
+                Divider()
+                row("heart", collected ? "取消收藏" : "添加收藏", "") {
+                    perform { try await library.toggleFavorite(film) }
+                }
+                if record != nil {
+                    Divider()
+                    row("trash", "删除记录", "") { confirm = true }.foregroundStyle(.red)
+                }
+            }
+            .disabled(busy).overlay { if busy { ProgressView() } }
+        }
+    }
+
+    private func row(_ icon: String, _ label: String, _ suffix: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).font(.system(size: 20)).frame(width: 24)
+                Text(label).font(.system(size: 16))
+                if !suffix.isEmpty { Text(suffix).font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary) }
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func perform(_ operation: @escaping () async throws -> Void) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await operation(); router.close() }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func resize(_ open: Bool) {
+        guard !item.compactOnly else { return }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { expanded = open }
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { value in
+                if startedAtTop == nil { startedAtTop = offset >= -2 && offset < value.translation.height + 12 }
+            }
+            .onEnded { value in
+                defer { startedAtTop = nil }
+                let dy = value.translation.height
+                guard abs(dy) > abs(value.translation.width) else { return }
+                if dy < -35 && !expanded { resize(true) }
+                if dy > 42 && startedAtTop == true && offset >= -2 {
+                    if expanded { resize(false) } else { router.close() }
+                }
+            }
+    }
+}

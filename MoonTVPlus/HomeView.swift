@@ -1,0 +1,323 @@
+import SwiftUI
+
+struct MoonRoot: View {
+    @StateObject private var library: Library
+    @StateObject private var router = Router()
+    @Environment(\.scenePhase) private var phase
+
+    init(api: MoonAPI, scope: String) {
+        _library = StateObject(wrappedValue: Library(api: api, scope: scope))
+    }
+
+    var body: some View {
+        ZStack {
+            NavigationStack(path: $router.pages) {
+                HomeView()
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: Page.self) { destination in
+                        switch destination {
+                        case .detail(let film): DetailView(film: film)
+                        case .search(let query): SearchView(initial: query)
+                        }
+                    }
+            }
+            .disabled(router.action != nil || router.preparing)
+            .accessibilityHidden(router.action != nil)
+            if let item = router.action { ActionPanel(item: item).zIndex(2) }
+            if router.preparing {
+                VStack(spacing: 16) {
+                    ProgressView("正在获取片源")
+                    Button("取消") { router.cancel() }
+                }.padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            }
+        }
+        .fullScreenCover(item: $router.playback) { request in
+            PlayerScreen(request: request).environmentObject(library).environmentObject(router)
+        }
+        .environmentObject(library).environmentObject(router)
+        .task(id: phase) { if phase == .active { await library.refresh() } }
+        .onDisappear { router.cancel() }
+    }
+}
+
+// Only the visible vertical list should answer UIKit's status-bar tap.
+struct ScrollTarget: UIViewRepresentable {
+    let enabled: Bool
+    func makeUIView(context: Context) -> UIView { UIView() }
+    func updateUIView(_ view: UIView, context: Context) {
+        DispatchQueue.main.async { [weak view] in
+            var parent = view?.superview
+            while let current = parent {
+                if let scroll = current as? UIScrollView {
+                    scroll.scrollsToTop = enabled
+                    break
+                }
+                parent = current.superview
+            }
+        }
+    }
+}
+
+struct HomeView: View {
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var library: Library
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("theme") private var theme = Theme.system
+    @State private var settings = false
+    @State private var channel = Channel.home
+    @State private var sub = 0
+    @State private var visited: Set<Channel> = [.home]
+    @State private var jump = 0
+    @Namespace private var navigation
+    @Namespace private var segment
+    private let sections = ["首页", "播放历史", "收藏夹"]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if channel == .home { tabs }
+            ZStack {
+                ForEach(Channel.allCases.filter { visited.contains($0) }) { page in
+                    if page == .home {
+                        ForEach(0..<3, id: \.self) { index in
+                            list(page, index: index)
+                        }
+                    } else { list(page, index: 0) }
+                }
+            }
+        }
+        .overlay(alignment: .bottom) { navigationBar }
+        .background(Color.canvas.ignoresSafeArea())
+        .sheet(isPresented: $settings) { SettingsView() }
+        .onChange(of: channel) { value in
+            visited.insert(value)
+            if value == .home { Task { await library.refresh() } }
+        }
+    }
+
+    private func list(_ page: Channel, index: Int) -> some View {
+        let active = channel == page && (channel != .home || sub == index)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 1).id("start")
+                    if page != .home { BrowseView(channel: page) }
+                    else if index == 0 {
+                        Highlights(channel: $channel, sub: $sub, active: active && router.pages.isEmpty && router.action == nil && router.playback == nil)
+                    } else if index == 1 {
+                        history
+                    } else {
+                        let saved = library.favorites
+                        if saved.isEmpty { empty("还没有收藏", "heart") }
+                        else { FilmGrid(films: saved.map(\.film)).padding(.horizontal) }
+                    }
+                }
+                .padding(.top, 10).padding(.bottom, 104)
+                .background(ScrollTarget(enabled: active && router.pages.isEmpty && router.action == nil))
+            }
+            .onChange(of: jump) { _ in
+                if active { withAnimation { proxy.scrollTo("start", anchor: .top) } }
+            }
+        }
+        .opacity(active ? 1 : 0).allowsHitTesting(active).accessibilityHidden(!active)
+        .zIndex(active ? 1 : 0)
+    }
+
+    private func empty(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: icon).font(.largeTitle)
+            Text(title)
+        }.foregroundStyle(.secondary).padding(.top, 100)
+    }
+
+    private var history: some View {
+        LazyVStack(spacing: 14) {
+            if library.records.isEmpty { empty("还没有播放记录", "clock") }
+            ForEach(library.records) { item in
+                CoverLink(film: item.film, resume: true) {
+                    HStack(spacing: 14) {
+                        Poster(film: item.film).frame(width: 78)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(item.entry.title).font(.headline).lineLimit(2)
+                            Text(item.caption).font(.subheadline).foregroundStyle(.secondary)
+                            ProgressView(value: item.entry.progress)
+                            Text(Date(timeIntervalSince1970: item.entry.save_time / 1000), style: .relative)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
+                }
+            }
+        }.padding(.horizontal).refreshable { await library.refresh() }
+    }
+
+    private var header: some View {
+        ZStack {
+            Text("MoonTV").font(.system(size: 23, weight: .bold, design: .rounded))
+            HStack(spacing: 0) {
+                Button { router.pages.append(.search("")) } label: { symbol("magnifyingglass") }.accessibilityLabel("搜索")
+                Spacer()
+                Button { theme = scheme == .dark ? .light : .dark } label: {
+                    symbol(scheme == .dark ? "sun.max" : "moon")
+                }.accessibilityLabel("切换外观")
+                Button { settings = true } label: { symbol("person.crop.circle") }.accessibilityLabel("个人设置")
+            }
+        }.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 4)
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 22)).frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            ForEach(sections.indices, id: \.self) { i in
+                Button {
+                    if sub == i { jump += 1 }
+                    withAnimation(.easeInOut(duration: 0.22)) { sub = i }
+                    Task { await library.refresh() }
+                } label: {
+                    Text(sections[i]).font(.subheadline.weight(.medium))
+                        .foregroundStyle(sub == i ? Color.onMoon : Color.secondary)
+                        .padding(.horizontal, 16).frame(height: 34)
+                        .background { if sub == i { Capsule().fill(Color.moon).matchedGeometryEffect(id: "sub", in: segment) } }
+                        .contentShape(Capsule())
+                }
+            }
+        }.padding(4).background(Color.primary.opacity(0.055), in: Capsule()).padding(.bottom, 6)
+    }
+
+    private var navigationBar: some View {
+        HStack(spacing: 0) {
+            ForEach(Channel.allCases) { page in
+                let selected = page == channel
+                Button {
+                    if selected { jump += 1 }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { channel = page }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: page.icon).font(.system(size: 21, weight: .regular))
+                        if selected { Text(page.rawValue).font(.subheadline.weight(.semibold)).lineLimit(1) }
+                    }
+                    .foregroundStyle(selected ? Color.onMoon : Color.primary.opacity(0.7))
+                    .frame(minWidth: selected ? 82 : 44, maxWidth: .infinity, minHeight: 48)
+                    .background { if selected { Capsule().fill(Color.moon).matchedGeometryEffect(id: "tab", in: navigation) } }
+                    .contentShape(Capsule())
+                }
+                .accessibilityLabel(page.rawValue).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(8).frame(maxWidth: 510)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.15), lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 7)
+        .padding(.horizontal, 20).padding(.bottom, 12)
+    }
+}
+
+extension SavedFilm {
+    var caption: String {
+        let seconds = Int(max(0, min(3599999, entry.play_time ?? 0)))
+        let time = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        return "第 \(entry.episode + 1) 集 · \(time) · \(entry.source_name)"
+    }
+}
+
+struct Highlights: View {
+    @EnvironmentObject private var api: MoonAPI
+    @EnvironmentObject private var library: Library
+    @Binding var channel: Channel
+    @Binding var sub: Int
+    let active: Bool
+    @State private var shelves = [Channel: [Film]]()
+    @State private var errors = [Channel: String]()
+    @State private var selected = 0
+    private let categories = Array(Channel.allCases.dropFirst())
+    private var featured: [Film] { Array((shelves[.movie] ?? shelves[.tv] ?? []).prefix(5)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if !featured.isEmpty { hero }
+            if !library.records.isEmpty {
+                shelf("继续观看", more: { sub = 1 }) {
+                    ForEach(library.records.prefix(12)) { item in
+                        CoverLink(film: item.film, resume: true, compactOnly: true) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Artwork(path: item.film.poster).frame(width: 178, height: 104)
+                                    .overlay(alignment: .bottom) {
+                                        ProgressView(value: item.entry.progress).tint(.moon).padding(8)
+                                    }.clipShape(RoundedRectangle(cornerRadius: 14))
+                                Text(item.entry.title).font(.subheadline.weight(.semibold))
+                                Text(item.caption).font(.caption).foregroundStyle(.secondary)
+                            }.lineLimit(1).frame(width: 178, alignment: .leading)
+                        }
+                    }
+                }
+            }
+            ForEach(categories) { section in
+                shelf(section.heading, more: { channel = section }) {
+                    if let error = errors[section] {
+                        RetryView(message: error) { Task { await load(section) } }
+                    } else if let films = shelves[section] {
+                        if films.isEmpty { Text("暂无内容").foregroundStyle(.secondary) }
+                        ForEach(films) { film in FilmTile(film: film).frame(width: 112) }
+                    } else { ProgressView().frame(width: 112, height: 168) }
+                }
+            }
+        }
+        .task { if shelves.isEmpty { await reload() } }
+        .task(id: active) {
+            while active && !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+                if featured.count > 1 { withAnimation { selected = (selected + 1) % featured.count } }
+            }
+        }
+    }
+
+    private func reload() async {
+        await withTaskGroup(of: Void.self) { group in
+            for section in categories { group.addTask { await load(section) } }
+        }
+    }
+    private func load(_ section: Channel) async {
+        errors[section] = nil
+        do {
+            let result = try await api.browse(BrowseFilter(channel: section))
+            if !Task.isCancelled { shelves[section] = result }
+        } catch { if !Task.isCancelled { errors[section] = error.localizedDescription } }
+    }
+
+    private var hero: some View {
+        TabView(selection: $selected) {
+            ForEach(Array(featured.enumerated()), id: \.element.id) { i, film in
+                CoverLink(film: film) {
+                    ZStack(alignment: .bottomLeading) {
+                        Artwork(path: film.poster).blur(radius: 18).scaleEffect(1.22)
+                        HStack { Spacer(); Poster(film: film).frame(width: 150).rotationEffect(.degrees(7)).offset(x: -18, y: -12) }
+                        LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(film.title).font(.title.bold()).lineLimit(2)
+                            Text([film.year, film.rate.isEmpty ? "" : "豆瓣 " + film.rate].filter { !$0.isEmpty }.joined(separator: "   ·   "))
+                                .font(.subheadline)
+                        }.foregroundStyle(.white).padding(20).padding(.bottom, 20)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 16)
+                }.tag(i)
+            }
+        }.tabViewStyle(.page).frame(height: 248)
+    }
+
+    private func shelf<Content: View>(_ title: String, more: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: more) {
+                HStack {
+                    Text(title).font(.title3.bold())
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.subheadline).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) { content() }.padding(.horizontal).background(ScrollTarget(enabled: false))
+            }
+        }
+    }
+}

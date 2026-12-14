@@ -1,43 +1,51 @@
 import SwiftUI
 
 extension Color {
-    static let moon = Color(red: 0.3, green: 0.91, blue: 0.65)
-    static let canvas = Color(red: 0.038, green: 0.065, blue: 0.074)
-    static let panel = Color(red: 0.09, green: 0.123, blue: 0.132)
+    static let moon = adaptive(0x148044, 0x4ade80)
+    static let canvas = adaptive(0xf5f7f8, 0x0b1012)
+    static let panel = adaptive(0xffffff, 0x171f22)
+    static let onMoon = adaptive(0xffffff, 0x082014)
+    private static func adaptive(_ day: Int, _ night: Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? night : day
+            return UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+    }
+}
+
+enum Theme: String, CaseIterable {
+    case system = "跟随系统", light = "白天模式", dark = "黑夜模式"
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+enum BackgroundMode: String, CaseIterable {
+    case picture = "自动画中画", audio = "仅后台音频", pause = "后台暂停"
 }
 
 @main
 struct MoonTVPlusApp: App {
     @StateObject private var api = MoonAPI()
+    @AppStorage("theme") private var theme = Theme.system
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if api.account == nil {
-                    LoginView()
-                } else {
-                    SearchView()
-                }
+                if let account = api.account {
+                    MoonRoot(api: api, scope: account.scope).id(account.scope)
+                } else { LoginView() }
             }
             .environmentObject(api)
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(theme.scheme)
+            .symbolVariant(.none)
             .tint(.moon)
         }
-    }
-}
-
-struct MoonMark: View {
-    var body: some View {
-        ZStack {
-            Image(systemName: "moon.fill")
-                .font(.system(size: 66))
-                .foregroundStyle(Color.moon.gradient)
-                .rotationEffect(.degrees(-15))
-            Image(systemName: "play.fill")
-                .font(.system(size: 26))
-                .offset(x: 13, y: -6)
-        }
-        .accessibilityHidden(true)
     }
 }
 
@@ -60,8 +68,7 @@ struct LoginView: View {
             ScrollView {
                 VStack(spacing: 28) {
                     VStack(spacing: 14) {
-                        MoonMark()
-                        Text("MoonTVPlus").font(.system(.largeTitle, design: .rounded).bold())
+                        Text("MoonTV").font(.system(.largeTitle, design: .rounded).bold())
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         Text("连接服务器").font(.headline)
@@ -105,7 +112,7 @@ struct LoginView: View {
                             Text(loading ? "正在连接…" : "登录").font(.headline)
                         }
                         .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(.black)
+                        .foregroundStyle(Color.onMoon)
                         .background(Color.moon.opacity(ready ? 1 : 0.48), in: Capsule())
                     }.disabled(!ready)
                 }
@@ -137,6 +144,11 @@ struct LoginView: View {
 }
 
 struct SettingsView: View {
+    @AppStorage("theme") private var theme = Theme.system
+    @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("speed") private var speed = 1.0
+    @AppStorage("background") private var background = BackgroundMode.picture
+    @AppStorage("speedTimeout") private var speedTimeout = 4
     @AppStorage("filterMode") private var mode = FilterMode.enhanced
     @State private var selectedMode = FilterMode.enhanced
     @EnvironmentObject private var api: MoonAPI
@@ -167,23 +179,35 @@ struct SettingsView: View {
                     } footer: {
                         Text("标准沿用原始播放列表。增强会识别疑似插播。深度还会读取部分分片核对时间戳，可能延长起播时间。误跳正片时可切回标准。")
                     }
-                    Section("播放手势") {
-                        LabeledContent("左右双击", value: "快退或快进 10 秒")
-                        LabeledContent("左右任一侧长按", value: "临时 2 倍速")
-                        LabeledContent("横滑", value: "松开跳转")
-                        LabeledContent("左右两侧竖滑", value: "亮度与播放器音量")
-                        Link("KSPlayer 2.3.4 · GPLv3", destination: URL(string: "https://github.com/kingslay/KSPlayer/tree/2.3.4")!)
+                    Section("外观") {
+                        Picker("主题模式", selection: $theme) {
+                            ForEach(Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
                     }
+                    Section("播放") {
+                        Toggle("自动连播", isOn: $autoplay)
+                        Picker("默认倍速", selection: $speed) {
+                            ForEach([0.5,0.75,1,1.25,1.5,1.75,2,2.5,3], id: \.self) {
+                                Text(String(format: "%g×", $0)).tag($0)
+                            }
+                        }
+                        Picker("后台播放", selection: $background) {
+                            ForEach(BackgroundMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Stepper("测速超时  \(speedTimeout) 秒", value: $speedTimeout, in: 4...30)
+                    }
+                    CacheSettings()
+                    LabeledContent("当前版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     if let failure { Text(failure).foregroundStyle(.orange) }
                     Button("退出登录", role: .destructive) {
                         do { try api.logout() } catch { failure = error.localizedDescription }
                     }
                 }
             }
-            .navigationTitle("设置")
+            .navigationTitle("个人设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         do {
@@ -194,6 +218,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .preferredColorScheme(theme.scheme)
             .onAppear {
                 token = api.account?.proxyToken ?? ""
                 selectedMode = mode

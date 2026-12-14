@@ -144,16 +144,28 @@ final class MoonAPI: ObservableObject {
         return try await task.value
     }
 
-    private func get<T: Decodable>(_ path: String, query: [String: String], as type: T.Type) async throws -> T {
+    func get<T: Decodable>(_ path: String, query: [String: String] = [:], method: String = "GET",
+                           data: Data? = nil, as type: T.Type) async throws -> T {
         guard let current = account else { throw AppError.expired }
         let expected = generation
+        func perform(_ account: Account) async throws -> T {
+            var req = try request(path, server: account.server, token: account.token, query: query)
+            req.httpMethod = method
+            if let data {
+                req.httpBody = data
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let result = try await send(req, as: type)
+            guard generation == expected else { throw CancellationError() }
+            return result
+        }
         do {
-            return try await send(request(path, server: current.server, token: current.token, query: query), as: type)
+            return try await perform(current)
         } catch AppError.expired {
             do {
                 let updated = try await renewedAccount(after: current, generation: expected)
                 try Task.checkCancellation()
-                return try await send(request(path, server: updated.server, token: updated.token, query: query), as: type)
+                return try await perform(updated)
             } catch AppError.expired {
                 if generation == expected {
                     try clearAccount()

@@ -1,17 +1,37 @@
 import KSPlayer
 import AVFoundation
+import AVKit
 import SwiftUI
 
 @MainActor
-final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
+final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVPictureInPictureControllerDelegate {
     @Published private(set) var surface: UIView?
     @Published private(set) var loading = true
     @Published private(set) var playing = false
     @Published private(set) var position = 0.0
     @Published private(set) var duration = 0.0
-    @Published private(set) var status = ""
+    @Published private(set) var buffered = 0.0
+    @Published private(set) var audioNames = [String]()
+    @Published private(set) var subtitleNames = [String]()
+    @Published private(set) var subtitleText = ""
+    @Published private(set) var subtitleImage: UIImage?
+    @Published private(set) var canPicture = false
     @Published var failure: String?
-    @Published var fill = false { didSet { player?.contentMode = fill ? .scaleAspectFill : .scaleAspectFit } }
+    @Published var aspect = "原始比例" { didSet { player?.contentMode = contentMode } }
+    private var contentMode: UIView.ContentMode {
+        switch aspect {
+        case "原始比例": return .scaleAspectFit
+        case "铺满屏幕": return .scaleAspectFill
+        default: return .scaleToFill
+        }
+    }
+    var autoPicture = true
+    var compatible = false
+    var pipActive: Bool { player?.pipController?.isPictureInPictureActive == true }
+    private var avItem: AVPlayerItem? { (surface as? KSAVPlayerView)?.player.currentItem }
+    private var subtitle: (any SubtitleInfo)?
+    var webPosition: Double { filtered ? plan?.serverTime(position) ?? position : position }
+    var webDuration: Double { filtered ? duration + (plan?.removed ?? 0) : duration }
     @Published var speed: Float = 1 { didSet { player?.playbackRate = effectiveSpeed } }
     @Published var boosting = false { didSet { player?.playbackRate = effectiveSpeed } }
     var effectiveSpeed: Float { boosting ? 2 : speed }
@@ -22,14 +42,14 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
     private var timeout: Task<Void, Never>?
     private var seeking = UUID()
     private var resumeAt = 0.0
-    private var ended = false
+    private(set) var ended = false
     private var filtered = false
 
     func open(_ plan: PlaybackPlan, at start: Double) {
         self.plan = plan
         resumeAt = start
         playing = true
-        launch(native: plan.cookie != nil, filtered: plan.filtered != nil)
+        launch(native: compatible || plan.cookie != nil, filtered: plan.filtered != nil)
     }
 
     private func launch(native: Bool, filtered: Bool) {
@@ -55,11 +75,9 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
         else { engine = KSMEPlayer(url: url, options: options) }
         player = engine
         surface = engine.view
-        engine.contentMode = fill ? .scaleAspectFill : .scaleAspectFit
+        engine.contentMode = contentMode
         engine.delegate = self
-        status = native ? "系统兼容" : "KSPlayer"
-        if filtered { status += " · 已过滤 \(Int(plan.removed.rounded())) 秒" }
-        else if plan.filtered != nil { status += " · 原始列表" }
+        (surface as? KSAVPlayerView)?.player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         engine.prepareToPlay()
         timeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
@@ -69,11 +87,11 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
 
     private func recover() {
         guard let player, let plan else { return }
-        if position > 0 { resumeAt = position }
+        if position > 0 { resumeAt = webPosition }
         if player is KSMEPlayer {
             launch(native: true, filtered: filtered)
         } else if filtered {
-            launch(native: plan.cookie != nil, filtered: false)
+            launch(native: compatible || plan.cookie != nil, filtered: false)
         } else {
             stop()
             loading = false
@@ -84,6 +102,14 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
     private func releasePlayer() {
         seeking = UUID()
         timeout?.cancel()
+        if pipActive { player?.pipController?.stopPictureInPicture() }
+        canPicture = false
+        subtitle = nil
+        audioNames = []
+        subtitleNames = []
+        subtitleText = ""
+        subtitleImage = nil
+        buffered = 0
         player?.delegate = nil
         player?.shutdown()
         player = nil
@@ -98,7 +124,7 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
         position = 0
         duration = 0
         failure = nil
-        status = ""
+        ended = false
         loading = true
     }
 
@@ -108,6 +134,13 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
         if player.playbackState != .seeking, player.currentPlaybackTime.isFinite {
             position = max(0, player.currentPlaybackTime)
         }
+        if player.playableTime.isFinite { buffered = max(0, player.playableTime) }
+        if let subtitle {
+            let parts = subtitle.search(for: position)
+            subtitleText = parts.compactMap { $0.text?.string }.joined(separator: "\n")
+            subtitleImage = parts.compactMap { $0.image }.first
+        }
+        if pipActive && player.playbackState != .seeking { playing = player.isPlaying }
         loading = playing && player.loadState != .playable
         if !loading { timeout?.cancel() }
     }
@@ -151,10 +184,67 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
         player.playbackRate = effectiveSpeed
         player.playbackVolume = volume
         tick()
-        if resumeAt > 0, duration > resumeAt {
-            seek(resumeAt)
+        configurePicture()
+        loadTracks()
+        let start = filtered ? plan?.localTime(resumeAt) ?? resumeAt : resumeAt
+        if start > 0, duration > start {
+            seek(start)
         } else if playing { player.play() }
         resumeAt = 0
+    }
+
+    func togglePicture() {
+        guard let pip = player?.pipController else { return }
+        if pip.isPictureInPictureActive { pip.stopPictureInPicture() }
+        else if pip.isPictureInPicturePossible { pip.startPictureInPicture() }
+    }
+
+    func configurePicture() {
+        if AVPictureInPictureController.isPictureInPictureSupported(), let pip = player?.pipController {
+            pip.delegate = self
+            pip.canStartPictureInPictureAutomaticallyFromInline = autoPicture
+            canPicture = true
+        }
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+
+    private func group(_ type: AVMediaType) -> AVMediaSelectionGroup? {
+        avItem?.asset.mediaSelectionGroup(forMediaCharacteristic: type == .audio ? .audible : .legible)
+    }
+
+    private func loadTracks() {
+        func names(_ type: AVMediaType) -> [String] {
+            if let options = group(type)?.options, !options.isEmpty { return options.map(\.displayName) }
+            return player?.tracks(mediaType: type).enumerated().map { index, track in
+                track.name.isEmpty ? (track.languageCode ?? "轨道 \(index + 1)") : track.name
+            } ?? []
+        }
+        audioNames = names(.audio)
+        subtitleNames = names(.subtitle)
+        subtitle = player?.subtitleDataSouce?.infos.first { $0.isEnabled }
+    }
+
+    func select(_ type: AVMediaType, index: Int) {
+        if let group = group(type), !group.options.isEmpty {
+            avItem?.select(group.options.indices.contains(index) ? group.options[index] : nil, in: group)
+            return
+        }
+        guard let player else { return }
+        let tracks = player.tracks(mediaType: type)
+        if type == .subtitle {
+            subtitle = nil
+            subtitleImage = nil
+            subtitleText = ""
+            for track in tracks { track.isEnabled = false }
+        }
+        guard tracks.indices.contains(index) else { return }
+        let track = tracks[index]
+        player.select(track: track)
+        if type == .subtitle { subtitle = track as? any SubtitleInfo; track.isEnabled = true }
     }
 
     func changeLoadState(player: some MediaPlayerProtocol) {

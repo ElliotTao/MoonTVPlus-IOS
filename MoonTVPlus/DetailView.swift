@@ -1,125 +1,287 @@
 import SwiftUI
 
 struct DetailView: View {
+    let film: Film
     @EnvironmentObject private var api: MoonAPI
-    @Environment(\.horizontalSizeClass) private var size
-    let choices: [Video]
-    @State private var selected: Video
-    @State private var detail: Video?
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var library: Library
+    @AppStorage("speedTimeout") private var timeout = 4
+    @State private var sources = [Video]()
+    @State private var selected: Video?
+    @State private var video: Video?
+    @State private var credits = Credits()
     @State private var failure: String?
-    @State private var revision = UUID()
-    @State private var episode: Int?
-
-    init(video: Video, choices: [Video]) {
-        self.choices = choices
-        _selected = State(initialValue: video)
-    }
+    @State private var message: String?
+    @State private var index = 0
+    @State private var probes = [String: SourceProbe]()
+    @State private var probeID = UUID()
+    @State private var loadID = UUID()
+    @State private var reload = UUID()
+    @State private var showSources = false
+    @State private var showPoster = false
+    @State private var reversed = false
+    @State private var saving = false
+    @State private var previousLabel: String?
+    private var record: WatchEntry? { library.history(film)?.entry }
+    private var favorite: Bool { library.favorite(film) != nil }
 
     var body: some View {
         ScrollView {
-            if size == .regular {
-                HStack(alignment: .top, spacing: 30) {
-                    summary.frame(width: 260)
-                    episodes
-                }.padding(28)
-            } else {
-                VStack(alignment: .leading, spacing: 24) {
-                    summary
-                    episodes
-                }.padding()
+            VStack(alignment: .leading, spacing: 22) {
+                summary
+                if !sources.isEmpty { selector }
+                if let failure {
+                    RetryView(message: failure) {
+                        if selected == nil { reload = UUID() } else { loadID = UUID() }
+                    }.frame(maxWidth: .infinity)
+                    Button("搜索其他片源") { router.pages.append(.search(film.title)) }
+                } else if let video {
+                    episodes(video)
+                } else { ProgressView().frame(maxWidth: .infinity) }
+                CreditsView(info: details)
             }
+            .padding(20).frame(maxWidth: 850)
+            .background(ScrollTarget(enabled: router.action == nil))
         }
         .background(Color.canvas.ignoresSafeArea())
-        .navigationTitle(selected.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: revision) { await load() }
-        .fullScreenCover(isPresented: Binding(get: { episode != nil }, set: { if !$0 { episode = nil } })) {
-            if let detail, let episode {
-                PlayerScreen(video: detail, index: episode, choices: choices) { newSource, newDetail in
-                    selected = newSource
-                    self.detail = newDetail
-                }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do { try await library.toggleFavorite(favorite ? film : (video.map { Film($0) } ?? film)) }
+                        catch { message = error.localizedDescription }
+                    }
+                } label: {
+                    Image(systemName: "heart").foregroundStyle(favorite ? Color.moon : Color.primary)
+                        .frame(width: 40, height: 40).background(Color.moon.opacity(favorite ? 0.14 : 0), in: Circle())
+                }.disabled(saving).accessibilityLabel(favorite ? "取消收藏" : "添加收藏")
             }
         }
+        .alert("操作失败", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好") { message = nil }
+        } message: { Text(message ?? "") }
+        .sheet(isPresented: $showSources) { sourceList }
+        .fullScreenCover(isPresented: $showPoster) {
+            ZStack(alignment: .topTrailing) {
+                Artwork(path: film.poster, fit: true).ignoresSafeArea().onTapGesture { showPoster = false }
+                Button { showPoster = false } label: { Image(systemName: "xmark").padding().background(.thinMaterial, in: Circle()) }.padding()
+            }
+        }
+        .task { credits = await api.credits(for: film) }
+        .task(id: reload) { await discover() }
+        .task(id: loadID) { await load() }
+        .task(id: probeID) { await probe() }
+        .onChange(of: router.playback?.id) { id in
+            guard id == nil, let item = library.history(film) else { return }
+            index = item.entry.episode
+            if let source = sources.first(where: { $0.key == item.id }), source.key != selected?.key {
+                choose(source)
+            }
+        }
+    }
+
+    private var details: Credits {
+        var info = Credits(video)
+        if !credits.director.isEmpty { info.director = credits.director }
+        if !credits.cast.isEmpty { info.cast = credits.cast }
+        if !credits.intro.isEmpty { info.intro = credits.intro }
+        return info
     }
 
     private var summary: some View {
-        let info = detail ?? selected
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 16) {
-                Poster(video: info.poster.isEmpty ? selected : info).frame(width: 104)
+        VStack(spacing: 18) {
+            HStack(alignment: .top, spacing: 18) {
+                CoverLink(film: film, tap: { showPoster = true }) { Poster(film: film).frame(width: 110) }
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(selected.title).font(.title2.bold())
-                    Text([selected.year, selected.remarks].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text(film.title).font(.title2.bold())
+                    if !film.rate.isEmpty { Label(film.rate, systemImage: "star").foregroundStyle(Color.moon) }
+                    Text([film.year, video?.remarks ?? film.first?.remarks ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Button { episode = 0 } label: {
-                        Label("立即播放", systemImage: "play.fill")
-                            .font(.headline).padding(.vertical, 4)
-                    }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(detail == nil)
+                    if record != nil { Button("从头播放") { start(0, resume: false) }.disabled(video == nil) }
                 }
+                Spacer(minLength: 0)
             }
-            if !info.synopsis.isEmpty {
-                Text(info.synopsis).font(.callout).lineSpacing(5).foregroundStyle(.secondary)
-            }
+            Button { start(index, resume: true) } label: {
+                Label(record == nil ? "立即播放" : "继续播放 · 第 \(index + 1) 集", systemImage: "play")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(Color.onMoon).background(Color.moon, in: Capsule())
+            }.disabled(video == nil).opacity(video == nil ? 0.5 : 1)
         }
     }
 
-    private var episodes: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private var selector: some View {
+        VStack(spacing: 10) {
             HStack {
-                Text("选集").font(.title3.bold())
+                Text("视频源").font(.headline)
                 Spacer()
-                Menu {
-                    ForEach(choices) { choice in
-                        Button {
-                            selected = choice
-                            reload()
-                        } label: {
-                            if choice.id == selected.id {
-                                Label(choice.sourceName, systemImage: "checkmark")
-                            } else {
-                                Text(choice.sourceName)
-                            }
+                Button { showSources = true } label: {
+                    HStack(spacing: 4) { Text("全部 \(sources.count)"); Image(systemName: "chevron.right") }
+                }.font(.subheadline)
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(sources) { source in
+                            Button { choose(source) } label: { Text(source.sourceName).pill(selected?.id == source.id) }.id(source.id)
                         }
-                    }
-                } label: {
-                    Label(selected.sourceName, systemImage: "arrow.triangle.2.circlepath")
+                    }.background(ScrollTarget(enabled: false))
+                }
+                .onChange(of: selected?.id) { value in
+                    if let value { withAnimation { proxy.scrollTo(value, anchor: .center) } }
                 }
             }
-            if let failure {
-                RetryView(message: failure, retry: reload).frame(maxWidth: .infinity)
-            } else if let detail {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
-                    ForEach(detail.episodes.indices, id: \.self) { index in
-                        Button { episode = index } label: {
-                            Text(detail.episodeName(index)).font(.subheadline)
-                                .lineLimit(2).frame(maxWidth: .infinity, minHeight: 46)
-                                .background(Color.panel, in: RoundedRectangle(cornerRadius: 10))
-                        }.buttonStyle(.plain)
-                    }
-                }
-            } else {
-                ProgressView().frame(maxWidth: .infinity).padding()
-            }
+            HStack(spacing: 8) {
+                if let key = selected?.key, let result = probes[key] {
+                    if let quality = result.quality { Text(quality) }
+                    if let speed = result.speed { Text(speed).foregroundStyle(Color.moon) }
+                    if let latency = result.latency { Text(latency) }
+                    if result.quality == nil && result.speed == nil && result.latency == nil { Text("暂无测速数据") }
+                } else if video != nil { ProgressView().controlSize(.small); Text("正在测速…") }
+                Spacer()
+                Button {
+                    if let video { probes[video.key] = nil; probeID = UUID() }
+                } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }
+                    .accessibilityLabel("重新测速").disabled(video == nil)
+            }.font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary).frame(height: 36)
         }
     }
 
-    private func reload() {
-        detail = nil
+    private var sourceList: some View {
+        NavigationStack {
+            List(sources) { source in
+                Button { choose(source); showSources = false } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(source.sourceName).font(.headline)
+                            let result = probes[source.key]
+                            Text([result?.summary ?? (source.id == selected?.id ? "测速中" : "未测速"), result?.bitrate ?? ""]
+                                .filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if source.id == selected?.id { Image(systemName: "checkmark").foregroundStyle(Color.moon) }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            .navigationTitle("全部视频源").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("关闭") { showSources = false } }
+        }.presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder private func episodes(_ detail: Video) -> some View {
+        HStack {
+            Text("选集").font(.headline)
+            Text("\(detail.episodes.count) 集").foregroundStyle(.secondary).font(.caption)
+            Spacer()
+            if detail.episodes.count > 1 {
+                Button { reversed.toggle() } label: {
+                    Label(reversed ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                }.font(.subheadline)
+            }
+        }
+        if detail.episodes.count == 1 {
+            Button { start(0, resume: true) } label: { Text("正片").pill(true) }
+        } else {
+            EpisodePages(video: detail, current: index, reversed: reversed) { start($0, resume: true) }
+        }
+    }
+
+    private func start(_ number: Int, resume: Bool) {
+        guard let video, video.episodes.indices.contains(number) else { return }
+        index = number
+        let seconds = resume && record?.episode == number ? record?.play_time ?? 0 : 0
+        router.playback = PlaybackRequest(video: video, index: number, seconds: seconds, choices: sources)
+    }
+
+    private func discover() async {
+        guard sources.isEmpty else { return }
         failure = nil
-        revision = UUID()
+        var found = film.sources
+        let last = library.history(film)
+        if let known = last?.film.first ?? film.first {
+            if !found.contains(where: { $0.id == known.id }) { found.insert(known, at: 0) }
+            sources = found
+            index = last?.entry.episode ?? 0
+            choose(known)
+        }
+        if film.sources.count < 2 {
+            do {
+                let matches = try await api.sources(for: film)
+                guard !Task.isCancelled else { return }
+                var seen = Set(found.map(\.id))
+                found += matches.filter { seen.insert($0.id).inserted }
+            } catch { if found.isEmpty { failure = error.localizedDescription; return } }
+        }
+        sources = found
+        if selected == nil, let first = found.first { choose(first) }
+        if found.isEmpty { failure = "暂未找到匹配片源" }
+    }
+
+    private func choose(_ source: Video) {
+        guard source.id != selected?.id || failure != nil else { return }
+        previousLabel = video?.episodeName(index)
+        selected = source
+        video = nil
+        failure = nil
+        loadID = UUID()
+        probeID = UUID()
     }
 
     private func load() async {
-        guard detail == nil else { return }
-        let id = revision
+        guard let selected, video == nil else { return }
+        let id = loadID
         do {
-            let video = try await api.detail(selected)
-            guard id == revision, !Task.isCancelled else { return }
-            detail = video
-        } catch {
-            guard id == revision, !Task.isCancelled else { return }
-            failure = error.localizedDescription
-        }
+            let detail = try await api.detail(selected)
+            guard !Task.isCancelled, id == loadID else { return }
+            if let previousLabel, let matched = detail.episodeTitles.firstIndex(of: previousLabel) { index = matched }
+            if !detail.episodes.indices.contains(index) { index = 0 }
+            video = detail
+            failure = nil
+            probeID = UUID()
+        } catch { if !Task.isCancelled && id == loadID { failure = error.localizedDescription } }
+    }
+
+    private func probe() async {
+        guard let video, probes[video.key] == nil, let account = api.account else { return }
+        let id = probeID
+        let value = await SourceProbe.run(video, index: index, account: account, timeout: timeout)
+        if !Task.isCancelled && id == probeID { probes[video.key] = value }
+    }
+}
+
+struct EpisodePages: View {
+    let video: Video
+    let current: Int
+    let reversed: Bool
+    let select: (Int) -> Void
+    @State private var page = 0
+    var body: some View {
+        GeometryReader { box in
+            let columns = max(3, Int(box.size.width / 64))
+            let count = columns * 3
+            let total = video.episodes.count
+            let target = max(0, reversed ? total - 1 - current : current) / count
+            TabView(selection: $page) {
+                ForEach(0..<((total + count - 1) / count), id: \.self) { p in
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                        ForEach((p * count)..<min(total, (p + 1) * count), id: \.self) { offset in
+                            let index = reversed ? total - 1 - offset : offset
+                            Button { select(index) } label: {
+                                Text(video.episodeName(index)).font(.caption).lineLimit(2)
+                                    .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                                    .foregroundStyle(index == current ? Color.onMoon : Color.primary)
+                                    .background(index == current ? Color.moon : Color.panel, in: RoundedRectangle(cornerRadius: 14))
+                            }
+                        }
+                    }.frame(maxHeight: .infinity, alignment: .top).tag(p)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .onAppear { page = target }
+            .onChange(of: target) { page = $0 }
+            .onChange(of: reversed) { _ in page = target }
+        }.frame(height: 148)
     }
 }

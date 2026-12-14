@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PlaybackGestures: UIViewRepresentable {
+    var pinch: (Bool) -> Void
     var tap: () -> Void
     var doubleTap: (CGFloat) -> Void
     var hold: (Bool) -> Void
@@ -28,7 +29,8 @@ struct PlaybackGestures: UIViewRepresentable {
         pan.maximumNumberOfTouches = 1
         let press = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.press(_:)))
         press.minimumPressDuration = 0.42
-        for gesture in [single, double, pan, press] as [UIGestureRecognizer] { view.addGestureRecognizer(gesture) }
+        let pinch = UIPinchGestureRecognizer(target: c, action: #selector(Coordinator.zoom(_:)))
+        for gesture in [single, double, pan, press, pinch] as [UIGestureRecognizer] { view.addGestureRecognizer(gesture) }
         return view
     }
 
@@ -40,6 +42,9 @@ struct PlaybackGestures: UIViewRepresentable {
         var action: Action?
         init(_ parent: PlaybackGestures) { self.parent = parent }
 
+        @objc func zoom(_ gesture: UIPinchGestureRecognizer) {
+            if gesture.state == .ended && abs(gesture.scale - 1) > 0.08 { parent.pinch(gesture.scale > 1) }
+        }
         @objc func single() { parent.tap() }
         @objc func doubleTap(_ g: UITapGestureRecognizer) {
             guard let view = g.view else { return }

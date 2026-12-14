@@ -80,6 +80,18 @@ struct PlaybackPlan {
     var filtered: URL?
     var server: PlaylistServer?
     var removed = 0.0
+    var cuts: [Range<Double>] = []
+
+    func localTime(_ original: Double) -> Double {
+        max(0, original - cuts.reduce(0) { $0 + max(0, min(original, $1.upperBound) - $1.lowerBound) })
+    }
+
+    func serverTime(_ local: Double) -> Double {
+        guard local > 0 else { return 0 }
+        return cuts.reduce(local) { value, cut in
+            value >= cut.lowerBound - 0.0001 ? value + cut.upperBound - cut.lowerBound : value
+        }
+    }
 
     init(url: URL, account: Account) {
         original = url
@@ -143,6 +155,7 @@ struct PlaybackPlan {
                 result.filtered = try await server.start()
                 result.server = server
                 result.removed = filtered.seconds
+                result.cuts = filtered.cuts
                 break
             }
         } catch { return result }

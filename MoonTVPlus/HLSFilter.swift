@@ -130,15 +130,17 @@ struct HLSFilter {
         return ranges
     }
 
-    func render(removing ranges: [Range<Int>]) -> (text: String, seconds: Double)? {
+    func render(removing ranges: [Range<Int>]) -> (text: String, seconds: Double, cuts: [Range<Double>])? {
         var removed = Set(clips.indices.filter { clips[$0].ad })
         for range in ranges { removed.formUnion(range) }
         guard !removed.isEmpty, removed.count < clips.count else { return nil }
         var lines = header
         var seconds = 0.0
+        var cuts = [Range<Double>]()
         var skipped = false, started = false
         for (i, clip) in clips.enumerated() {
             if removed.contains(i) {
+                cuts.append(clip.start..<(clip.start + clip.duration))
                 seconds += clip.duration
                 skipped = true
                 continue
@@ -150,6 +152,6 @@ struct HLSFilter {
             started = true
         }
         lines.append("#EXT-X-ENDLIST")
-        return (lines.joined(separator: "\n") + "\n", seconds)
+        return (lines.joined(separator: "\n") + "\n", seconds, cuts)
     }
 }
