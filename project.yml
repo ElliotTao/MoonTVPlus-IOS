@@ -1,0 +1,43 @@
+name: MoonTVPlus
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: 1
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  MoonTVPlus:
+    type: application
+    platform: iOS
+    sources: [MoonTVPlus]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.elliottao.MoonTVPlus
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: MoonTVPlus
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+  MoonTVPlusTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: MoonTVPlus
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.elliottao.MoonTVPlusTests
+schemes:
+  MoonTVPlus:
+    build:
+      targets:
+        MoonTVPlus: all
+    test:
+      targets: [MoonTVPlusTests]
+      gatherCoverageData: false

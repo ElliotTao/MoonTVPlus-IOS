@@ -1,0 +1,75 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+
+      - name: Run simulator tests
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime in sorted(devices, reverse=True)
+                     if "iOS-18-" in runtime for d in devices[runtime]
+                     if d["name"].startswith("iPhone")))')
+          xcodebuild test -project MoonTVPlus.xcodeproj -scheme MoonTVPlus \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO
+
+      - name: Build unsigned device app
+        run: |
+          set -euo pipefail
+          xcodebuild build -project MoonTVPlus.xcodeproj -scheme MoonTVPlus \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER"
+
+      - name: Package and verify IPA
+        run: |
+          set -euo pipefail
+          cd build
+          mkdir Payload
+          ditto Build/Products/Release-iphoneos/MoonTVPlus.app Payload/MoonTVPlus.app
+          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/MoonTVPlus.app/Info.plist)
+          ipa="MoonTVPlus-v${version}-unsigned.ipa"
+          ditto -c -k --norsrc --keepParent Payload "$ipa"
+          unzip -q "$ipa" -d check
+          app=check/Payload/MoonTVPlus.app
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          executable=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          test -x "$app/$executable"
+          xcrun lipo -verify_arch arm64 "$app/$executable"
+          shasum -a 256 "$ipa" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/MoonTVPlus-v*-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

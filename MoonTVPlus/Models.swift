@@ -1,0 +1,77 @@
+import Foundation
+
+enum AppError: LocalizedError {
+    case message(String)
+    case expired
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let message): return message
+        case .expired: return "登录已过期，请重新登录"
+        }
+    }
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+struct SearchResponse: Decodable {
+    let results: [Video]
+}
+
+struct Video: Decodable, Identifiable, Hashable {
+    let videoID: String
+    let source: String
+    let sourceName: String
+    let title: String
+    let year: String
+    let poster: String
+    let synopsis: String
+    let remarks: String
+    let episodes: [String]
+    let episodeTitles: [String]
+    let proxyMode: Bool
+
+    var id: String { "\(source):\(videoID)" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, title, poster, year, desc, episodes, proxyMode
+        case sourceName = "source_name"
+        case remarks = "vod_remarks"
+        case episodeTitles = "episodes_titles"
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String {
+            if let value = try? fields.decode(String.self, forKey: key) { return value.trimmed }
+            if let value = try? fields.decode(Int.self, forKey: key) { return String(value) }
+            return ""
+        }
+        videoID = text(.id)
+        source = text(.source)
+        sourceName = text(.sourceName).isEmpty ? source : text(.sourceName)
+        title = text(.title)
+        year = text(.year) == "unknown" ? "" : text(.year)
+        poster = text(.poster)
+        synopsis = text(.desc)
+        remarks = text(.remarks)
+        episodes = (try? fields.decode([String].self, forKey: .episodes)) ?? []
+        episodeTitles = (try? fields.decode([String].self, forKey: .episodeTitles)) ?? []
+        proxyMode = (try? fields.decode(Bool.self, forKey: .proxyMode)) ?? false
+    }
+
+    func episodeName(_ index: Int) -> String {
+        if episodeTitles.indices.contains(index), !episodeTitles[index].trimmed.isEmpty {
+            return episodeTitles[index]
+        }
+        return episodes.count == 1 ? "正片" : "第 \(index + 1) 集"
+    }
+
+    func alternatives(in videos: [Video]) -> [Video] {
+        videos.filter {
+            $0.title == title && ($0.year == year || $0.year.isEmpty || year.isEmpty)
+        }
+    }
+}
