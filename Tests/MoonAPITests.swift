@@ -13,6 +13,26 @@ private final class MockSite: URLProtocol {
         var status = 200
         let body: String
         switch url.path {
+        case "/api/douban/categories":
+            XCTAssertEqual(url.host, "tv.example.org")
+            XCTAssertEqual(auth, "Bearer catalog")
+            status = 500
+            body = #"{"error":"获取豆瓣数据失败"}"#
+        case "/rexxar/api/v2/subject/recent_hot/movie":
+            XCTAssertNil(auth)
+            XCTAssertEqual(url.host, "m.douban.cmliussss.net")
+            body = """
+            {"items":[{"type":"ad"},{"type":"playlist","id":"3","title":"List"},
+              {"type":"movie","id":42,"title":"Film","card_subtitle":"2026 / 中国大陆",
+               "pic":{"normal":"https://img2.doubanio.com/a.jpg"},"rating":{"value":8.3}}]}
+            """
+        case "/rexxar/api/v2/subject/recent_hot/tv":
+            XCTAssertNil(auth)
+            XCTAssertEqual(url.host, "m.douban.com")
+            body = #"{"items":[]}"#
+        case "/api/douban/recommends":
+            XCTAssertEqual(auth, "Bearer catalog")
+            body = #"{"list":[{"id":"12","title":"Series","year":"2024","poster":"image","rate":"7.3"}]}"#
         case "/api/server-config":
             body = #"{"StorageType":"redis","LoginRequireTurnstile":false}"#
         case "/api/login":
@@ -48,6 +68,81 @@ final class MoonAPITests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockSite.self]
         return configuration
+    }
+
+    @MainActor
+    func testDoubanServerFailureFallsBackToCDNAndCachesPosters() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!,
+                              username: UUID().uuidString, token: "catalog", proxyToken: "")
+        var settings = DoubanSettings()
+        settings.data.primary.kind = .server
+        settings.data.backup.kind = .tencent
+        let api = MoonAPI(account: account, configuration: config, douban: settings) { _ in }
+        let filter = BrowseFilter(channel: .movie)
+        defer { UserDefaults.standard.removeObject(forKey: "hot." + account.scope + "." + filter.channel.id) }
+        let films = try await api.browse(filter)
+        XCTAssertEqual(films.map(\.douban), ["42"])
+        XCTAssertEqual(films.first?.year, "2026")
+        XCTAssertEqual(films.first?.rate, "8.3")
+        XCTAssertEqual(films.first?.poster, "https://img2.doubanio.com/a.jpg")
+        XCTAssertEqual(api.cachedHotPage(filter), films)
+        XCTAssertTrue(api.cachedHotPage(BrowseFilter(channel: .tv)).isEmpty)
+        var filtered = filter
+        filtered.section = 1
+        XCTAssertTrue(api.cachedHotPage(filtered).isEmpty)
+        let recommendations = try await api.browse(filtered)
+        XCTAssertEqual(recommendations.first?.douban, "12")
+    }
+
+    @MainActor
+    func testEmptyHotPageIsNotASuccessfulRefresh() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!,
+                              username: "guest", token: "catalog", proxyToken: "")
+        var settings = DoubanSettings()
+        settings.data.backup.kind = .off
+        let api = MoonAPI(account: account, configuration: config, douban: settings) { _ in }
+        do {
+            _ = try await api.browse(BrowseFilter(channel: .tv))
+            XCTFail("Empty hot page should be retried")
+        } catch AppError.message(let reason) {
+            XCTAssertTrue(reason.contains("豆瓣"))
+        }
+        let next = try await api.browse(BrowseFilter(channel: .tv), start: 25)
+        XCTAssertTrue(next.isEmpty)
+    }
+
+    func testDoubanImageRoutesAndCustomPrefix() throws {
+        let site = try XCTUnwrap(URL(string: "https://tv.example.org"))
+        let poster = try XCTUnwrap(URL(string: "https://img2.doubanio.com/a.jpg?a=1&b=2"))
+        var routes = DoubanRoutes()
+        routes.primary.kind = .ali
+        routes.backup.kind = .img3
+        XCTAssertEqual(routes.imageURLs(poster, server: site).map(\.host), ["img.doubanio.cmliussss.com", "img3.doubanio.com"])
+        let unrelated = try XCTUnwrap(URL(string: "https://img.doubanio.com.example.org/a.jpg"))
+        XCTAssertEqual(routes.imageURLs(unrelated, server: site).first, unrelated)
+        routes.backup = routes.primary
+        XCTAssertEqual(routes.ordered.count, 1)
+        routes.primary = DoubanRoute(kind: .custom, prefix: "https://proxy.example.org/?url=")
+        let proxy = try XCTUnwrap(routes.primary.publicURL(poster))
+        let parts = URLComponents(url: proxy, resolvingAgainstBaseURL: false)
+        XCTAssertEqual(parts?.queryItems?.first?.value, poster.absoluteString)
+        XCTAssertFalse(DoubanRoute(kind: .custom, prefix: "http://proxy.example.org/").isValid)
+    }
+
+    func testDoubanRecommendationParameters() throws {
+        var filter = BrowseFilter(channel: .show)
+        filter.section = 1
+        filter.values = ["category":"真人秀", "region":"日本", "sort":"最新上映"]
+        let url = try filter.doubanURL(start: 25)
+        XCTAssertEqual(url.path, "/rexxar/api/v2/tv/recommend")
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        func field(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        XCTAssertEqual(field("start"), "25")
+        XCTAssertEqual(field("tags"), "真人秀,日本")
+        XCTAssertEqual(field("sort"), "R")
+        let data = Data(try XCTUnwrap(field("selected_categories")).utf8)
+        let selected = try JSONDecoder().decode([String:String].self, from: data)
+        XCTAssertEqual(selected, ["类型":"真人秀","地区":"日本","形式":"综艺"])
     }
 
     @MainActor

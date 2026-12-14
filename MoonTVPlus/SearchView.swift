@@ -168,8 +168,13 @@ struct SearchView: View {
 }
 
 struct BrowseView: View {
+    private struct Request: Equatable {
+        let filter: BrowseFilter
+        let routes: DoubanRoutes
+    }
     @EnvironmentObject private var api: MoonAPI
     @State private var filter: BrowseFilter
+    @State private var displayedFilter: BrowseFilter?
     @State private var films = [Film]()
     @State private var start = 0
     @State private var more = false
@@ -188,7 +193,9 @@ struct BrowseView: View {
     var body: some View {
         ChannelList(active: active) { results }
             .refreshable { await load(reset: true, keepResults: true) }
-            .task(id: filter) { await load(reset: true) }
+            .task(id: Request(filter: filter, routes: api.douban.data)) {
+                await load(reset: true, keepResults: displayedFilter == filter)
+            }
     }
 
     private var results: some View {
@@ -216,7 +223,7 @@ struct BrowseView: View {
             } else if filter.section > 0 { filters }
             FilmGrid(films: films)
             if let error {
-                RetryView(message: error) { Task { await load(reset: true) } }.frame(maxWidth: .infinity)
+                RetryView(message: error) { Task { await load(reset: true, keepResults: true) } }.frame(maxWidth: .infinity)
             } else if more {
                 ProgressView().frame(maxWidth: .infinity).id(start).task { await load(reset: false) }
             } else if loading { ProgressView().frame(maxWidth: .infinity) }
@@ -250,7 +257,8 @@ struct BrowseView: View {
             revision = UUID()
             start = 0
             more = false
-            if !keepResults { films = [] }
+            if !keepResults || films.isEmpty { films = api.cachedHotPage(filter) }
+            displayedFilter = filter
         } else if loading || !more { return }
         let id = revision
         loading = true

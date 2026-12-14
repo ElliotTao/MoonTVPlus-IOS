@@ -77,7 +77,7 @@ actor ArtworkCache {
         return image
     }
 
-    func image(_ path: String, account: Account) async -> UIImage? {
+    func image(_ path: String, account: Account, routes: DoubanRoutes = DoubanSettings.load().images) async -> UIImage? {
         guard !path.isEmpty, let target = URL(string: path, relativeTo: account.server)?.absoluteURL,
               ["https","http"].contains(target.scheme ?? "") else { return nil }
         let hash = SHA256.hash(data: Data((account.scope + target.absoluteString).utf8))
@@ -92,25 +92,21 @@ actor ArtworkCache {
             try? location.setResourceValues(metadata)
             if Date().timeIntervalSince(date) < lifetime { return cached }
         }
-        if let existing = jobs[hash] {
+        let urls = routes.imageURLs(target, server: account.server)
+        let jobKey = hash + urls.map(\.absoluteString).joined(separator: "\n")
+        if let existing = jobs[jobKey] {
             if let cached { return cached }
             return await existing.value
         }
         let revision = epoch
         let task = Task<UIImage?, Never> {
-            defer { if revision == epoch { jobs[hash] = nil } }
-            var urls = [target]
-            if target.host != account.server.host,
-               var proxy = URLComponents(url: account.server.appendingPathComponent("api/image-proxy"), resolvingAgainstBaseURL: false) {
-                proxy.queryItems = [URLQueryItem(name: "url", value: target.absoluteString)]
-                if let url = try? proxy.requestURL() {
-                    if target.host?.contains("doubanio") == true || target.scheme == "http" { urls.insert(url, at: 0) }
-                    else { urls.append(url) }
-                }
-            }
+            defer { if revision == epoch { jobs[jobKey] = nil } }
             for url in urls {
                 guard revision == epoch else { break }
                 var request = URLRequest(url: url)
+                if url.host?.hasSuffix(".doubanio.com") == true {
+                    request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+                }
                 if url.scheme == "https", url.host == account.server.host, url.port == account.server.port,
                    url.path.hasPrefix(account.server.appendingPathComponent("api").path + "/") {
                     request.setValue("Bearer " + account.token, forHTTPHeaderField: "Authorization")
@@ -123,13 +119,17 @@ actor ArtworkCache {
             }
             return nil
         }
-        jobs[hash] = task
+        jobs[jobKey] = task
         if let cached { return cached }
         return await task.value
     }
 }
 
 struct Artwork: View {
+    private struct Request: Hashable {
+        let path: String
+        let routes: DoubanRoutes
+    }
     let path: String
     var fit = false
     @EnvironmentObject private var api: MoonAPI
@@ -148,10 +148,10 @@ struct Artwork: View {
             .frame(width: box.size.width, height: box.size.height).clipped()
         }
         .accessibilityHidden(true)
-        .task(id: path) {
+        .task(id: Request(path: path, routes: api.douban.images)) {
             image = nil
             guard let account = api.account else { return }
-            let result = await ArtworkCache.shared.image(path, account: account)
+            let result = await ArtworkCache.shared.image(path, account: account, routes: api.douban.images)
             if !Task.isCancelled { image = result }
         }
     }

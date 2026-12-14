@@ -247,9 +247,16 @@ struct Highlights: View {
     @State private var shelves = [Channel: [Film]]()
     @State private var errors = [Channel: String]()
     @State private var requests = [Channel: UUID]()
+    @State private var loadedRoutes: DoubanRoutes?
     @State private var selected = 0
     private let categories = Array(Channel.allCases.dropFirst())
-    private var featured: [Film] { Array((shelves[.movie] ?? shelves[.tv] ?? []).prefix(5)) }
+    private var featured: [Film] {
+        for channel in [Channel.movie, .tv, .show, .anime] {
+            let posters = (shelves[channel] ?? []).filter { !$0.poster.isEmpty }
+            if !posters.isEmpty { return Array(posters.prefix(5)) }
+        }
+        return []
+    }
 
     var body: some View {
         ChannelList(active: active) { sections }
@@ -258,7 +265,12 @@ struct Highlights: View {
                 await reload()
                 await sync
             }
-            .task { if shelves.isEmpty { await reload() } }
+            .task(id: api.douban.data) {
+                guard loadedRoutes != api.douban.data || categories.contains(where: { shelves[$0] == nil }) else { return }
+                let routes = api.douban.data
+                await reload()
+                if !Task.isCancelled { loadedRoutes = routes }
+            }
             .onChange(of: featured.count) { count in
                 if selected >= count { selected = 0 }
             }
@@ -273,6 +285,15 @@ struct Highlights: View {
     private var sections: some View {
         VStack(alignment: .leading, spacing: 24) {
             if !featured.isEmpty { hero }
+            else {
+                Group {
+                    if categories.allSatisfy({ errors[$0] != nil || shelves[$0] != nil }) {
+                        RetryView(message: "暂时无法加载推荐海报") { Task { await reload() } }
+                    } else { ProgressView("正在加载推荐") }
+                }
+                .frame(maxWidth: .infinity, minHeight: 248)
+                .background(Color.panel, in: RoundedRectangle(cornerRadius: 24)).padding(.horizontal)
+            }
             if !library.records.isEmpty {
                 shelf("继续观看", more: { sub = 1 }) {
                     ForEach(library.records.prefix(12)) { item in
@@ -291,12 +312,13 @@ struct Highlights: View {
             }
             ForEach(categories) { section in
                 shelf(section.heading, more: { channel = section }) {
-                    if let error = errors[section] {
-                        RetryView(message: error) { Task { await load(section) } }
-                    } else if let films = shelves[section] {
+                    if let films = shelves[section] {
                         if films.isEmpty { Text("暂无内容").foregroundStyle(.secondary) }
                         ForEach(films) { film in FilmTile(film: film).frame(width: 112) }
-                    } else { ProgressView().frame(width: 112, height: 168) }
+                    } else if errors[section] == nil { ProgressView().frame(width: 112, height: 168) }
+                    if let error = errors[section] {
+                        RetryView(message: error) { Task { await load(section) } }.frame(width: 260)
+                    }
                 }
             }
         }
@@ -308,11 +330,16 @@ struct Highlights: View {
         }
     }
     private func load(_ section: Channel) async {
+        let filter = BrowseFilter(channel: section)
+        if shelves[section] == nil {
+            let cached = api.cachedHotPage(filter)
+            if !cached.isEmpty { shelves[section] = cached }
+        }
         let id = UUID()
         requests[section] = id
         errors[section] = nil
         do {
-            let result = try await api.browse(BrowseFilter(channel: section))
+            let result = try await api.browse(filter)
             if !Task.isCancelled, requests[section] == id { shelves[section] = result }
         } catch {
             if !Task.isCancelled, requests[section] == id { errors[section] = error.localizedDescription }

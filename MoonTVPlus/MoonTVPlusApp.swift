@@ -150,6 +150,7 @@ struct SettingsView: View {
     @AppStorage("background") private var background = BackgroundMode.picture
     @AppStorage("speedTimeout") private var speedTimeout = 4
     @AppStorage("filterMode") private var mode = FilterMode.enhanced
+    @State private var douban = DoubanSettings.load()
     @State private var selectedMode = FilterMode.enhanced
     @EnvironmentObject private var api: MoonAPI
     @Environment(\.dismiss) private var dismiss
@@ -177,6 +178,11 @@ struct SettingsView: View {
                             ForEach(Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
                     }
+                    Section {
+                        NavigationLink("豆瓣数据与图片") { DoubanSettingsView(settings: $douban) }
+                    } footer: {
+                        Text("修改线路后，点击右上角「保存」生效。")
+                    }
                     Section("播放") {
                         Toggle("自动连播", isOn: $autoplay)
                         Picker("默认倍速", selection: $speed) {
@@ -203,9 +209,10 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
+                        api.saveDoubanSettings(douban)
                         mode = selectedMode
                         dismiss()
-                    }
+                    }.disabled(!douban.isValid)
                 }
             }
             .preferredColorScheme(theme.scheme)

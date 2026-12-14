@@ -56,6 +56,33 @@ struct BrowseFilter: Hashable {
         }
         return query
     }
+
+    func doubanURL(start: Int) throws -> URL {
+        let q = query(start: start)
+        let kind = movie ? "movie" : "tv"
+        if section == 0 {
+            return try doubanEndpoint("subject/recent_hot/" + kind, q.filter { $0.key != "kind" })
+        }
+        let selected = ["类型": q["category"], "形式": q["format"], "地区": q["region"]].compactMapValues { $0 }
+        let tags = [q["category"] ?? q["format"], q["label"], q["region"], q["year"], q["platform"]]
+        var params = ["refresh": "0", "start": String(start), "count": q["limit"] ?? "25",
+                      "selected_categories": String(decoding: try JSONEncoder().encode(selected), as: UTF8.self),
+                      "uncollect": "false", "score_range": "0,10",
+                      "tags": tags.compactMap { $0 }.joined(separator: ",")]
+        if let sort = q["sort"], sort != "T" { params["sort"] = sort }
+        return try doubanEndpoint(kind + "/recommend", params)
+    }
+}
+
+private func doubanEndpoint(_ path: String, _ query: [String: String] = [:]) throws -> URL {
+    var parts = URLComponents()
+    parts.scheme = "https"
+    parts.host = "m.douban.com"
+    parts.path = "/rexxar/api/v2/" + path
+    if !query.isEmpty {
+        parts.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+    }
+    return try parts.requestURL()
 }
 
 private struct CatalogItem: Decodable {
@@ -64,7 +91,10 @@ private struct CatalogItem: Decodable {
     let year: String
     let poster: String
     let rate: String
-    enum CodingKeys: String, CodingKey { case id, title, year, poster, rate }
+    let type: String
+    enum CodingKeys: String, CodingKey { case id, title, year, poster, rate, type, pic, rating, card_subtitle }
+    struct Picture: Decodable { let normal: String?; let large: String? }
+    struct Rating: Decodable { let value: Double? }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         func field(_ key: CodingKeys) -> String {
@@ -74,13 +104,58 @@ private struct CatalogItem: Decodable {
         }
         id = field(.id)
         title = field(.title)
-        year = field(.year)
-        poster = field(.poster)
-        rate = field(.rate)
+        type = field(.type)
+        let subtitle = field(.card_subtitle)
+        let range = subtitle.range(of: #"\d{4}"#, options: .regularExpression)
+        year = field(.year).isEmpty ? (range.map { String(subtitle[$0]) } ?? "") : field(.year)
+        let pic = try? box.decode(Picture.self, forKey: .pic)
+        poster = [field(.poster), pic?.normal ?? "", pic?.large ?? ""].first { !$0.isEmpty } ?? ""
+        let rating = try? box.decode(Rating.self, forKey: .rating)
+        rate = rating?.value.map { String(format: "%.1f", $0) } ?? field(.rate)
     }
 }
-private struct CatalogResult: Decodable { let list: [CatalogItem] }
-private struct Suggestions: Decodable { let data: [CatalogItem] }
+
+private struct CatalogResult: Decodable {
+    let films: [Film]
+    enum CodingKeys: String, CodingKey { case list, items }
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        let items = try box.decode([CatalogItem].self, forKey: box.contains(.list) ? .list : .items)
+        var seen = Set<String>()
+        films = items.compactMap { item in
+            guard !item.id.isEmpty, !item.title.isEmpty, ["", "movie", "tv"].contains(item.type),
+                  seen.insert(item.id).inserted else { return nil }
+            return Film(id: item.id, title: item.title, poster: item.poster, year: item.year, rate: item.rate)
+        }
+    }
+}
+private struct Suggestions: Decodable {
+    let data: [CatalogItem]
+    enum CodingKeys: String, CodingKey { case data }
+    init(from decoder: Decoder) throws {
+        if let items = try? decoder.singleValueContainer().decode([CatalogItem].self) { data = items }
+        else { data = try decoder.container(keyedBy: CodingKeys.self).decode([CatalogItem].self, forKey: .data) }
+    }
+}
+
+// Keep only the first, unfiltered hot page for each channel and account.
+private struct HotPage: Codable {
+    struct Entry: Codable {
+        let id, title, poster, year, rate: String
+    }
+    let saved: Date
+    let entries: [Entry]
+    init(films: [Film]) {
+        saved = Date()
+        entries = films.prefix(25).map {
+            Entry(id: $0.douban, title: $0.title, poster: $0.poster, year: $0.year, rate: $0.rate)
+        }
+    }
+    var films: [Film] {
+        guard Date().timeIntervalSince(saved) < 7 * 86400 else { return [] }
+        return entries.map { Film(id: $0.id, title: $0.title, poster: $0.poster, year: $0.year, rate: $0.rate) }
+    }
+}
 private struct Schedule: Decodable {
     struct Day: Decodable { let id: Int }
     struct Series: Decodable {
@@ -117,6 +192,17 @@ private struct Subject: Decodable {
 }
 
 extension MoonAPI {
+    private func hotKey(_ filter: BrowseFilter) -> String? {
+        guard let account, filter.section == 0, !filter.calendar else { return nil }
+        return "hot." + account.scope + "." + filter.channel.id
+    }
+
+    func cachedHotPage(_ filter: BrowseFilter) -> [Film] {
+        guard let key = hotKey(filter), let data = UserDefaults.standard.data(forKey: key),
+              let page = try? JSONDecoder().decode(HotPage.self, from: data) else { return [] }
+        return page.films
+    }
+
     func browse(_ filter: BrowseFilter, start: Int = 0) async throws -> [Film] {
         if filter.calendar {
             let schedule = try await get("bangumi/calendar", as: [Schedule].self)
@@ -129,11 +215,17 @@ extension MoonAPI {
                             year: String((series.air_date ?? "").prefix(4)), rate: rate, anime: true)
             }
         }
-        let path = filter.section == 0 ? "douban/categories" : "douban/recommends"
-        let result = try await get(path, query: filter.query(start: start), as: CatalogResult.self)
-        return result.list.filter { !$0.id.isEmpty && !$0.title.isEmpty }.map {
-            Film(id: $0.id, title: $0.title, poster: $0.poster, year: $0.year, rate: $0.rate)
+        let query = filter.query(start: start)
+        let path = filter.section == 0 ? "categories" : "recommends"
+        let target = try filter.doubanURL(start: start)
+        let result: CatalogResult = try await doubanRequest(path, query: query, target: target) { page in
+            !page.films.isEmpty || start > 0 || filter.section != 0
         }
+        if start == 0, let key = hotKey(filter), !result.films.isEmpty,
+           let data = try? JSONEncoder().encode(HotPage(films: result.films)) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+        return result.films
     }
 
     func sources(for film: Film) async throws -> [Video] {
@@ -160,13 +252,21 @@ extension MoonAPI {
         var result = Credits(film.first)
         var id = film.douban == "0" ? "" : film.douban
         if id.isEmpty && film.bangumi.isEmpty {
-            let suggestions = try? await get("douban/search", query: ["q":film.title], as: Suggestions.self)
+            var parts = URLComponents(string: "https://movie.douban.com/j/subject_suggest")!
+            parts.queryItems = [URLQueryItem(name: "q", value: film.title)]
+            let suggestions: Suggestions? = try? await doubanRequest("search", query: ["q":film.title], target: parts.requestURL())
             let matches = suggestions?.data.filter { Film.normalized($0.title) == Film.normalized(film.title) } ?? []
             id = matches.first { $0.year == film.year }?.id ?? (matches.count == 1 && film.year.isEmpty ? matches[0].id : "")
         }
         guard !id.isEmpty || !film.bangumi.isEmpty else { return result }
-        let path = film.bangumi.isEmpty ? "douban/detail" : "bangumi/subject"
-        let subject = try? await get(path, query: ["id":film.bangumi.isEmpty ? id : film.bangumi], as: Subject.self)
+        let subject: Subject?
+        if film.bangumi.isEmpty {
+            subject = try? await doubanRequest("detail", query: ["id":id], target: doubanEndpoint("subject/" + id)) { (item: Subject) in
+                item.intro != nil || item.summary != nil || item.directors != nil || item.actors != nil
+            }
+        } else {
+            subject = try? await get("bangumi/subject", query: ["id":film.bangumi], as: Subject.self)
+        }
         if let names = subject?.directors?.compactMap(\.name), !names.isEmpty { result.director = names.joined(separator: "、") }
         if let names = subject?.actors?.compactMap(\.name), !names.isEmpty { result.cast = names.joined(separator: "、") }
         result.intro = subject?.intro ?? subject?.summary ?? result.intro

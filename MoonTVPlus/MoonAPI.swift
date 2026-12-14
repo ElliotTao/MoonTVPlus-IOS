@@ -30,6 +30,7 @@ private final class SiteRedirects: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class MoonAPI: ObservableObject {
     @Published private(set) var account: Account?
+    @Published private(set) var douban: DoubanSettings
     @Published var notice: String?
     private let session: URLSession
     private let save: (Account?) throws -> Void
@@ -37,14 +38,55 @@ final class MoonAPI: ObservableObject {
     private var generation = 0
 
     init(account: Account? = Keychain.load(), configuration: URLSessionConfiguration = .ephemeral,
+         douban: DoubanSettings = .load(),
          save: @escaping (Account?) throws -> Void = Keychain.save) {
         self.account = account
+        self.douban = douban
         self.save = save
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 40
         session = URLSession(configuration: configuration, delegate: SiteRedirects(), delegateQueue: nil)
+    }
+
+    func saveDoubanSettings(_ settings: DoubanSettings) {
+        guard settings.isValid, settings != douban, let data = try? JSONEncoder().encode(settings) else { return }
+        UserDefaults.standard.set(data, forKey: "doubanSettings")
+        douban = settings
+    }
+
+    func doubanRequest<T: Decodable>(_ path: String, query: [String: String], target: URL,
+                                     accept: (T) -> Bool = { _ in true }) async throws -> T {
+        guard account != nil else { throw AppError.expired }
+        let expected = generation
+        let routes = douban.data
+        for route in routes.ordered {
+            try Task.checkCancellation()
+            guard generation == expected, routes == douban.data else { throw CancellationError() }
+            do {
+                let value: T
+                if route.kind == .server {
+                    value = try await get("douban/" + path, query: query, as: T.self)
+                } else {
+                    guard let url = route.publicURL(target) else { continue }
+                    // Never pass the site's Authorization header to a public data source.
+                    var request = URLRequest(url: url, timeoutInterval: 10)
+                    request.setValue(PlaybackURL.userAgent, forHTTPHeaderField: "User-Agent")
+                    request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+                    request.setValue("application/json", forHTTPHeaderField: "Accept")
+                    let (data, response) = try await session.data(for: request)
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
+                    value = try JSONDecoder().decode(T.self, from: data)
+                }
+                try Task.checkCancellation()
+                guard generation == expected, routes == douban.data else { throw CancellationError() }
+                if accept(value) { return value }
+            } catch AppError.expired { throw AppError.expired }
+            catch is CancellationError { throw CancellationError() }
+            catch { try Task.checkCancellation() }
+        }
+        throw AppError.message("豆瓣加载失败，请重试或在个人设置中切换豆瓣线路。")
     }
 
     private func request(_ path: String, server: URL, token: String? = nil,
