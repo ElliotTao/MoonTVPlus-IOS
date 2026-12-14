@@ -2,6 +2,18 @@ import XCTest
 @testable import MoonTVPlus
 
 final class MoonUpgradeTests: XCTestCase {
+    @MainActor
+    func testPlayerPanelsAdaptToRotation() throws {
+        let phone = CGSize(width: 844, height: 390)
+        let tablet = CGSize(width: 1194, height: 834)
+        for panel in [PlayerScreen.Panel.episodes, .sources] {
+            XCTAssertEqual(try XCTUnwrap(panel.drawerWidth(in: phone)), 337.6, accuracy: 0.01)
+            XCTAssertEqual(try XCTUnwrap(panel.drawerWidth(in: tablet)), 477.6, accuracy: 0.01)
+            XCTAssertNil(panel.drawerWidth(in: CGSize(width: phone.height, height: phone.width)))
+        }
+        XCTAssertNil(PlayerScreen.Panel.skip.drawerWidth(in: phone))
+    }
+
     func testRefreshMatchesEpisodeAfterReorderingOrURLChange() throws {
         func video(_ json: String) throws -> Video {
             try JSONDecoder().decode(Video.self, from: Data(json.utf8))

@@ -5,8 +5,10 @@ import Combine
 struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var api: MoonAPI
     @EnvironmentObject private var library: Library
+    @AppStorage("theme") private var theme = Theme.system
     @AppStorage("filterMode") private var mode = FilterMode.enhanced
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("speed") private var speed = 1.0
@@ -41,9 +43,14 @@ struct PlayerScreen: View {
     @State private var backwards = false
     @State private var closing = false
     private let timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-    private enum Panel: String, Identifiable {
+    enum Panel: String, Identifiable {
         case sources = "换源", episodes = "选集", skip = "片头片尾"
         var id: String { rawValue }
+
+        func drawerWidth(in size: CGSize) -> CGFloat? {
+            guard self != .skip, size.width > size.height else { return nil }
+            return size.width * 0.4
+        }
     }
 
     init(request: PlaybackRequest) {
@@ -55,8 +62,8 @@ struct PlayerScreen: View {
     }
 
     var body: some View {
-        screen
-            .foregroundStyle(.white).buttonStyle(.plain).preferredColorScheme(.dark)
+        playerWithPanels
+            .preferredColorScheme(theme.scheme)
             .statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
             .task(id: revision) { await play() }
             .task {
@@ -102,9 +109,55 @@ struct PlayerScreen: View {
                 }
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
-            .sheet(item: $panel, onDismiss: { refreshError = nil; reveal(true) }) { panel in
-                panelView(panel).presentationDetents([.medium, .large])
+            .onChange(of: panel) { value in
+                if value == nil { refreshError = nil; reveal(true) }
             }
+    }
+
+    private var playerWithPanels: some View {
+        GeometryReader { geometry in
+            let safe = geometry.safeAreaInsets
+            let size = CGSize(width: geometry.size.width + safe.leading + safe.trailing,
+                              height: geometry.size.height + safe.top + safe.bottom)
+            let width = panel?.drawerWidth(in: size)
+            // Keep one selection across rotation, with only one presentation active.
+            let sheet = Binding<Panel?>(
+                get: { panel?.drawerWidth(in: size) == nil ? panel : nil },
+                set: { if panel?.drawerWidth(in: size) == nil { panel = $0 } }
+            )
+            screen
+                .foregroundStyle(.white).buttonStyle(.plain)
+                .environment(\.colorScheme, .dark)
+                .allowsHitTesting(width == nil)
+                .accessibilityHidden(width != nil)
+                .overlay {
+                    ZStack(alignment: .trailing) {
+                        if let panel, let width {
+                            Color.black.opacity(0.32)
+                                .onTapGesture { self.panel = nil }
+                                .accessibilityHidden(true)
+                                .transition(.opacity)
+                            panelView(panel)
+                                .padding(.trailing, safe.trailing)
+                                .padding(.top, safe.top).padding(.bottom, safe.bottom)
+                                .frame(width: width)
+                                .background(Color.canvas)
+                                .accessibilityAction(.escape) { self.panel = nil }
+                                .transition(.move(edge: .trailing))
+                                .zIndex(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(width != nil)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: width != nil)
+                }
+                .sheet(item: sheet) { item in
+                    panelView(item)
+                        .presentationDetents([.medium, .large])
+                        .preferredColorScheme(theme.scheme)
+                }
+        }
     }
 
     private var screen: some View {
@@ -184,6 +237,13 @@ struct PlayerScreen: View {
                 Text(video.sourceName + " · " + video.episodeName(index)).font(.caption).foregroundStyle(.secondary)
             }.lineLimit(1)
             Spacer(minLength: 0)
+            TimelineView(.everyMinute) { context in
+                Text(context.date, style: .time)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("系统时间")
+                    .accessibilityValue(Text(context.date, style: .time))
+            }
             if engine.canPicture {
                 Button { engine.togglePicture() } label: { icon("pip.enter") }.accessibilityLabel("画中画")
             }
@@ -288,22 +348,22 @@ struct PlayerScreen: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         if let refreshError { Text(refreshError).font(.footnote).foregroundStyle(.secondary).padding() }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))], spacing: 14) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
                             if panel == .sources {
                                 ForEach(choices) { choice in
                                     Button { self.panel = nil; switchTo(choice, at: engine.webPosition) } label: {
-                                        Text(choice.sourceName).pill(choice.id == video.id)
+                                        panelLabel(choice.sourceName, selected: choice.id == video.id)
                                     }
                                 }
                             } else {
                                 ForEach(video.episodes.indices, id: \.self) { offset in
                                     let number = backwards ? video.episodes.count - offset - 1 : offset
                                     Button { self.panel = nil; changeEpisode(number) } label: {
-                                        Text(video.episodeName(number)).pill(index == number)
+                                        panelLabel(video.episodeName(number), selected: index == number)
                                     }.id(number)
                                 }
                             }
-                        }.padding()
+                        }.buttonStyle(.plain).padding(12)
                     }
                     .refreshable {
                         if panel == .sources { await refreshSources(reportErrors: true) }
@@ -311,7 +371,10 @@ struct PlayerScreen: View {
                     }
                     .onAppear { if panel == .episodes { proxy.scrollTo(index, anchor: .center) } }
                 }
+                .background(Color.canvas.ignoresSafeArea())
                 .navigationTitle(panel.rawValue).navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color.canvas, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { self.panel = nil } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -319,8 +382,21 @@ struct PlayerScreen: View {
                     }
                 }
             }
+            .tint(.moon)
         }
     }
+
+    private func panelLabel(_ title: String, selected: Bool) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
+            .foregroundStyle(selected ? Color.onMoon : Color.primary)
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(selected ? Color.moon : Color.panel, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private func refreshSources(reportErrors: Bool = false) async {
         let id = UUID()
         choicesID = id
