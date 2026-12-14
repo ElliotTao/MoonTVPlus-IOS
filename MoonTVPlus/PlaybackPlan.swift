@@ -10,8 +10,8 @@ final class PlaylistServer {
 
     init(_ playlist: String) throws {
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        listener = try NWListener(using: params)
+        params.requiredInterfaceType = .loopback
+        listener = try NWListener(using: params, on: .any)
         let route = self.route
         let queue = self.queue
         let content = Data(playlist.utf8)
@@ -45,12 +45,30 @@ final class PlaylistServer {
     }
 
     func start() async throws -> URL {
-        listener.start(queue: queue)
-        for _ in 0..<50 {
-            if let port = listener.port, let url = URL(string: "http://127.0.0.1:\(port.rawValue)\(route)") { return url }
-            try await Task.sleep(nanoseconds: 20_000_000)
+        // A port can be present but still zero while the listener is starting.
+        let ports = AsyncThrowingStream<UInt16, Error> { [listener, queue] stream in
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready:
+                    guard let port = listener?.port?.rawValue, port > 0 else {
+                        stream.finish(throwing: URLError(.cannotConnectToHost))
+                        return
+                    }
+                    stream.yield(port)
+                    stream.finish()
+                case .failed(let error): stream.finish(throwing: error)
+                case .cancelled: stream.finish(throwing: CancellationError())
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 3) { stream.finish(throwing: URLError(.timedOut)) }
         }
-        throw URLError(.cannotConnectToHost)
+        for try await port in ports {
+            try Task.checkCancellation()
+            return URL(string: "http://127.0.0.1:\(port)\(route)")!
+        }
+        throw CancellationError()
     }
 
     deinit { listener.cancel() }

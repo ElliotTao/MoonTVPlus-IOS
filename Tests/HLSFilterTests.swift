@@ -74,7 +74,15 @@ final class HLSFilterTests: XCTestCase {
         let server = try PlaylistServer(text)
         let url = try await server.start()
         XCTAssertEqual(url.host, "127.0.0.1")
-        let (data, _) = try await URLSession.shared.data(from: url)
+        XCTAssertGreaterThan(try XCTUnwrap(url.port), 0)
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        let (empty, headers) = try await URLSession.shared.data(for: request)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(headers.expectedContentLength, Int64(text.utf8.count))
+        let (data, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(response.mimeType, "application/vnd.apple.mpegurl")
         XCTAssertEqual(String(decoding: data, as: UTF8.self), text)
         withExtendedLifetime(server) {}
         let account = Account(server: URL(string: "https://tv.example")!, username: "", token: "demo", proxyToken: "")
