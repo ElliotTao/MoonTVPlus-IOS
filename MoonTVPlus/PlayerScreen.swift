@@ -17,6 +17,8 @@ struct PlayerScreen: View {
     @State private var index: Int
     @State private var target: Video
     @State private var choices: [Video]
+    @State private var choicesID = UUID()
+    @State private var refreshError: String?
     @State private var revision = UUID()
     @State private var resume: Double
     @State private var controls = true
@@ -58,10 +60,7 @@ struct PlayerScreen: View {
             .statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
             .task(id: revision) { await play() }
             .task {
-                if choices.count <= 1, let matches = try? await api.sources(for: Film(video)), !Task.isCancelled {
-                    var seen = Set(choices.map(\.id))
-                    choices += matches.filter { seen.insert($0.id).inserted }
-                }
+                if choices.count <= 1 { await refreshSources() }
             }
             .onReceive(timer, perform: tick)
             .onChange(of: phase) { value in
@@ -103,7 +102,7 @@ struct PlayerScreen: View {
                 }
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
-            .sheet(item: $panel, onDismiss: { reveal(true) }) { panel in
+            .sheet(item: $panel, onDismiss: { refreshError = nil; reveal(true) }) { panel in
                 panelView(panel).presentationDetents([.medium, .large])
             }
     }
@@ -288,6 +287,7 @@ struct PlayerScreen: View {
             NavigationStack {
                 ScrollViewReader { proxy in
                     ScrollView {
+                        if let refreshError { Text(refreshError).font(.footnote).foregroundStyle(.secondary).padding() }
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))], spacing: 14) {
                             if panel == .sources {
                                 ForEach(choices) { choice in
@@ -304,7 +304,12 @@ struct PlayerScreen: View {
                                 }
                             }
                         }.padding()
-                    }.onAppear { if panel == .episodes { proxy.scrollTo(index, anchor: .center) } }
+                    }
+                    .refreshable {
+                        if panel == .sources { await refreshSources(reportErrors: true) }
+                        else { await refreshEpisodes() }
+                    }
+                    .onAppear { if panel == .episodes { proxy.scrollTo(index, anchor: .center) } }
                 }
                 .navigationTitle(panel.rawValue).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -316,6 +321,40 @@ struct PlayerScreen: View {
             }
         }
     }
+    private func refreshSources(reportErrors: Bool = false) async {
+        let id = UUID()
+        choicesID = id
+        let current = video
+        refreshError = nil
+        do {
+            let found = try await api.refreshedSources(for: Film(current), keeping: current)
+            guard !Task.isCancelled, choicesID == id, video.id == current.id else { return }
+            choices = found
+        } catch {
+            if reportErrors, !Task.isCancelled, choicesID == id, panel == .sources {
+                refreshError = error.localizedDescription
+            }
+        }
+    }
+
+    private func refreshEpisodes() async {
+        let id = revision
+        refreshError = nil
+        do {
+            let detail = try await api.detail(video)
+            guard !Task.isCancelled, revision == id, panel == .episodes, video.id == detail.id else { return }
+            guard let matched = video.matchingEpisode(in: detail, at: index) else {
+                refreshError = "当前剧集已不在新列表中，暂时保留原列表。"
+                return
+            }
+            // Only update the list and current position. Keep the playing stream open.
+            video = detail
+            index = matched
+        } catch {
+            if !Task.isCancelled, revision == id, panel == .episodes { refreshError = error.localizedDescription }
+        }
+    }
+
     private func icon(_ name: String) -> some View {
         Image(systemName: name).font(.title3.weight(.medium)).frame(width: 44, height: 44)
     }

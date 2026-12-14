@@ -13,12 +13,13 @@ struct RetryView: View {
 
 struct FilmTile: View {
     let film: Film
+    var allowsLongPress = true
     private var caption: String {
         let sources = film.sources.count > 1 ? "\(film.sources.count) 个来源" : film.first?.sourceName ?? ""
         return [film.year, sources].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     var body: some View {
-        CoverLink(film: film) {
+        CoverLink(film: film, allowsLongPress: allowsLongPress) {
             VStack(alignment: .leading, spacing: 5) {
                 Poster(film: film).overlay(alignment: .bottomTrailing) {
                     let badge = film.rate.isEmpty ? film.first?.remarks ?? "" : film.rate
@@ -37,9 +38,10 @@ struct FilmTile: View {
 
 struct FilmGrid: View {
     let films: [Film]
+    var allowsLongPress = true
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 94, maximum: 162), spacing: 12)], alignment: .leading, spacing: 18) {
-            ForEach(films) { film in FilmTile(film: film) }
+            ForEach(films) { film in FilmTile(film: film, allowsLongPress: allowsLongPress) }
         }
     }
 }
@@ -53,6 +55,8 @@ struct SearchView: View {
     @State private var loading = false
     @State private var failure: String?
     @State private var request = UUID()
+    @State private var completedRequest: UUID?
+    @FocusState private var editing: Bool
 
     init(initial: String) {
         _keyword = State(initialValue: initial)
@@ -65,7 +69,56 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
+            searchBar
+            ScrollView {
+                results
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal).padding(.bottom)
+            }
+            .id(request)
+            .refreshable { await search(refreshing: true) }
+            .scrollDismissesKeyboard(.immediately)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color.canvas.ignoresSafeArea())
+        .navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(Color.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .onChange(of: keyword) { if $0.isEmpty { submitted = ""; request = UUID() } }
+        .task(id: request) {
+            if completedRequest != request { await search() }
+        }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("输入片名", text: $keyword)
+                .focused($editing)
+                .frame(minHeight: 44)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit {
+                    editing = false
+                    submitted = keyword.trimmed
+                    request = UUID()
+                }
+            if !keyword.isEmpty {
+                Button { keyword = ""; editing = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.leading, 14).frame(minHeight: 46)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal).padding(.vertical, 8)
+    }
+
+    private var results: some View {
+        VStack(spacing: 0) {
             if submitted.isEmpty {
                 Label("搜索电影、剧集、动漫或综艺", systemImage: "magnifyingglass")
                     .foregroundStyle(.secondary).padding(.top, 100)
@@ -86,25 +139,30 @@ struct SearchView: View {
                         Label(sources.first { $0.source == source }?.sourceName ?? "全部来源", systemImage: "line.3.horizontal.decrease.circle")
                     }
                 }.font(.subheadline).padding(.vertical, 12)
-                FilmGrid(films: films)
+                FilmGrid(films: films, allowsLongPress: false)
             }
         }
-        .padding(.horizontal).background(Color.canvas.ignoresSafeArea())
-        .navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入片名")
-        .onSubmit(of: .search) { submitted = keyword.trimmed; request = UUID() }
-        .onChange(of: keyword) { if $0.isEmpty { submitted = ""; request = UUID() } }
-        .scrollDismissesKeyboard(.immediately)
-        .task(id: request) {
-            guard !submitted.isEmpty else { return }
+    }
+
+    private func search(refreshing: Bool = false) async {
+        guard !submitted.isEmpty else { loading = false; result = []; return }
+        guard !refreshing || !loading else { return }
+        let id = request
+        if !refreshing {
             loading = true
-            failure = nil
             source = ""
-            defer { if !Task.isCancelled { loading = false } }
-            do {
-                let found = try await api.search(submitted)
-                if !Task.isCancelled { result = found }
-            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            result = []
+        }
+        failure = nil
+        defer { if request == id { loading = false } }
+        do {
+            let found = try await api.search(submitted)
+            guard !Task.isCancelled, request == id else { return }
+            result = found
+            completedRequest = id
+            if !found.contains(where: { $0.source == source }) { source = "" }
+        } catch {
+            if !Task.isCancelled, request == id { failure = error.localizedDescription }
         }
     }
 }
@@ -119,13 +177,21 @@ struct BrowseView: View {
     @State private var revision = UUID()
     @State private var loading = false
     let channel: Channel
+    let active: Bool
 
-    init(channel: Channel) {
+    init(channel: Channel, active: Bool) {
         self.channel = channel
+        self.active = active
         _filter = State(initialValue: BrowseFilter(channel: channel))
     }
 
     var body: some View {
+        ChannelList(active: active) { results }
+            .refreshable { await load(reset: true, keepResults: true) }
+            .task(id: filter) { await load(reset: true) }
+    }
+
+    private var results: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 Text(channel.rawValue).font(.title.bold())
@@ -150,15 +216,13 @@ struct BrowseView: View {
             } else if filter.section > 0 { filters }
             FilmGrid(films: films)
             if let error {
-                RetryView(message: error) { revision = UUID() }.frame(maxWidth: .infinity)
+                RetryView(message: error) { Task { await load(reset: true) } }.frame(maxWidth: .infinity)
             } else if more {
                 ProgressView().frame(maxWidth: .infinity).id(start).task { await load(reset: false) }
             } else if loading { ProgressView().frame(maxWidth: .infinity) }
             else if films.isEmpty { Text("暂无影片").foregroundStyle(.secondary) }
         }
         .padding(.horizontal)
-        .onChange(of: filter) { _ in revision = UUID() }
-        .task(id: revision) { await load(reset: true) }
     }
 
     private var filters: some View {
@@ -181,15 +245,21 @@ struct BrowseView: View {
         }
     }
 
-    private func load(reset: Bool) async {
+    private func load(reset: Bool, keepResults: Bool = false) async {
+        if reset {
+            revision = UUID()
+            start = 0
+            more = false
+            if !keepResults { films = [] }
+        } else if loading || !more { return }
         let id = revision
-        if reset { start = 0; films = []; more = false }
         loading = true
         error = nil
         defer { if revision == id { loading = false } }
         do {
             let next = try await api.browse(filter, start: start)
             guard !Task.isCancelled, revision == id else { return }
+            if reset { films = [] }
             var seen = Set(films.map(\.id))
             let fresh = next.filter { seen.insert($0.id).inserted }
             films += fresh

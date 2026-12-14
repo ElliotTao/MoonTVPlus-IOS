@@ -58,6 +58,23 @@ struct ScrollTarget: UIViewRepresentable {
     }
 }
 
+struct ChannelList<Content: View>: View {
+    let active: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 1).id("start")
+                content()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10).padding(.bottom, 104)
+            .background(ScrollTarget(enabled: active))
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var library: Library
@@ -97,23 +114,21 @@ struct HomeView: View {
 
     private func list(_ page: Channel, index: Int) -> some View {
         let active = channel == page && (channel != .home || sub == index)
+        let visible = active && router.pages.isEmpty && router.action == nil && router.playback == nil
         return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 1).id("start")
-                    if page != .home { BrowseView(channel: page) }
-                    else if index == 0 {
-                        Highlights(channel: $channel, sub: $sub, active: active && router.pages.isEmpty && router.action == nil && router.playback == nil)
-                    } else if index == 1 {
-                        history
-                    } else {
-                        let saved = library.favorites
-                        if saved.isEmpty { empty("还没有收藏", "heart") }
-                        else { FilmGrid(films: saved.map(\.film)).padding(.horizontal) }
+            Group {
+                if page != .home {
+                    BrowseView(channel: page, active: visible)
+                } else if index == 0 {
+                    Highlights(channel: $channel, sub: $sub, active: visible)
+                } else {
+                    ChannelList(active: visible) {
+                        if index == 1 { history }
+                        else if library.favorites.isEmpty { empty("还没有收藏", "heart") }
+                        else { FilmGrid(films: library.favorites.map(\.film)).padding(.horizontal) }
                     }
+                    .refreshable { await library.refresh() }
                 }
-                .padding(.top, 10).padding(.bottom, 104)
-                .background(ScrollTarget(enabled: active && router.pages.isEmpty && router.action == nil))
             }
             .onChange(of: jump) { _ in
                 if active { withAnimation { proxy.scrollTo("start", anchor: .top) } }
@@ -147,12 +162,13 @@ struct HomeView: View {
                     }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
                 }
             }
-        }.padding(.horizontal).refreshable { await library.refresh() }
+        }.padding(.horizontal)
     }
 
     private var header: some View {
         ZStack {
             Text("MoonTV").font(.system(size: 23, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.moon)
             HStack(spacing: 0) {
                 Button { router.pages.append(.search("")) } label: { symbol("magnifyingglass") }.accessibilityLabel("搜索")
                 Spacer()
@@ -230,11 +246,31 @@ struct Highlights: View {
     let active: Bool
     @State private var shelves = [Channel: [Film]]()
     @State private var errors = [Channel: String]()
+    @State private var requests = [Channel: UUID]()
     @State private var selected = 0
     private let categories = Array(Channel.allCases.dropFirst())
     private var featured: [Film] { Array((shelves[.movie] ?? shelves[.tv] ?? []).prefix(5)) }
 
     var body: some View {
+        ChannelList(active: active) { sections }
+            .refreshable {
+                async let sync: Void = library.refresh()
+                await reload()
+                await sync
+            }
+            .task { if shelves.isEmpty { await reload() } }
+            .onChange(of: featured.count) { count in
+                if selected >= count { selected = 0 }
+            }
+            .task(id: active) {
+                while active && !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+                    if featured.count > 1 { withAnimation { selected = (selected + 1) % featured.count } }
+                }
+            }
+    }
+
+    private var sections: some View {
         VStack(alignment: .leading, spacing: 24) {
             if !featured.isEmpty { hero }
             if !library.records.isEmpty {
@@ -264,13 +300,6 @@ struct Highlights: View {
                 }
             }
         }
-        .task { if shelves.isEmpty { await reload() } }
-        .task(id: active) {
-            while active && !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
-                if featured.count > 1 { withAnimation { selected = (selected + 1) % featured.count } }
-            }
-        }
     }
 
     private func reload() async {
@@ -279,17 +308,21 @@ struct Highlights: View {
         }
     }
     private func load(_ section: Channel) async {
+        let id = UUID()
+        requests[section] = id
         errors[section] = nil
         do {
             let result = try await api.browse(BrowseFilter(channel: section))
-            if !Task.isCancelled { shelves[section] = result }
-        } catch { if !Task.isCancelled { errors[section] = error.localizedDescription } }
+            if !Task.isCancelled, requests[section] == id { shelves[section] = result }
+        } catch {
+            if !Task.isCancelled, requests[section] == id { errors[section] = error.localizedDescription }
+        }
     }
 
     private var hero: some View {
         TabView(selection: $selected) {
             ForEach(Array(featured.enumerated()), id: \.element.id) { i, film in
-                CoverLink(film: film) {
+                CoverLink(film: film, allowsLongPress: false) {
                     ZStack(alignment: .bottomLeading) {
                         Artwork(path: film.poster).blur(radius: 18).scaleEffect(1.22)
                         HStack { Spacer(); Poster(film: film).frame(width: 150).rotationEffect(.degrees(7)).offset(x: -18, y: -12) }

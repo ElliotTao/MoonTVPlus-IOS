@@ -73,11 +73,12 @@ struct CoverLink<Content: View>: View {
     let film: Film
     var resume = false
     var compactOnly = false
+    var allowsLongPress = true
     var tap: (() -> Void)?
     @ViewBuilder let content: () -> Content
-    @GestureState private var pressed = false
 
-    private func open() {
+    private func openCover() {
+        guard router.action == nil else { return }
         if let tap { tap() }
         else if resume { router.play(film, library: library) }
         else { router.pages.append(.detail(film)) }
@@ -91,19 +92,23 @@ struct CoverLink<Content: View>: View {
     }
 
     var body: some View {
-        content()
+        let cover = content()
             .contentShape(Rectangle())
-            .scaleEffect(pressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.14), value: pressed)
-            .gesture(LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
-                .updating($pressed) { value, state, _ in state = value }
-                .onEnded { _ in actions() }
-                .exclusively(before: TapGesture().onEnded { open() }))
+            .onTapGesture { openCover() }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(film.title)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { open() }
+            .accessibilityAction { openCover() }
+        if allowsLongPress {
+            // Let the enclosing scroll view handle pans that start on the cover.
+            cover.simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.5, maximumDistance: 8)
+                    .onEnded { _ in actions() }
+            )
             .accessibilityAction(named: "更多操作") { actions() }
+        } else {
+            cover
+        }
     }
 }
 

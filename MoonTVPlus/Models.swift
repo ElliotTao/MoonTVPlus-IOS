@@ -92,6 +92,18 @@ struct Video: Decodable, Identifiable, Hashable {
         return episodes.count == 1 ? "正片" : "第 \(index + 1) 集"
     }
 
+    func matchingEpisode(in updated: Video, at index: Int) -> Int? {
+        guard episodes.indices.contains(index) else { return nil }
+        if let sameURL = updated.episodes.firstIndex(of: episodes[index]) { return sameURL }
+        let label = episodeName(index)
+        if let sameTitle = updated.episodeTitles.firstIndex(of: label),
+           updated.episodes.indices.contains(sameTitle) { return sameTitle }
+        guard updated.episodes.indices.contains(index),
+              !episodeTitles.indices.contains(index) || !updated.episodeTitles.indices.contains(index)
+                || episodeTitles[index].isEmpty || updated.episodeTitles[index].isEmpty else { return nil }
+        return index
+    }
+
     func alternatives(in videos: [Video]) -> [Video] {
         videos.filter {
             $0.title == title && ($0.year == year || $0.year.isEmpty || year.isEmpty)

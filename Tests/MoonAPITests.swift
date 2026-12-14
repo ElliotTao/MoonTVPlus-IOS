@@ -24,6 +24,9 @@ private final class MockSite: URLProtocol {
         case "/api/search" where auth == "Bearer new":
             XCTAssertTrue(url.absoluteString.contains("q=A%2BB"))
             body = #"{"results":[{"id":7,"title":"Film","source":"s","year":2025,"source_name":"片源"}]}"#
+        case "/api/search" where auth == "Bearer sources":
+            XCTAssertEqual(url.query, "q=Film")
+            body = #"{"results":[{"id":7,"title":"Film","source":"s","year":2025},{"id":8,"title":"Film","source":"other","year":1999}]}"#
         case "/api/source-detail" where auth == "Bearer new":
             let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             XCTAssertEqual(fields?.first { $0.name == "source" }?.value, "s")
@@ -65,6 +68,23 @@ final class MoonAPITests: XCTestCase {
         let url = try resolver.resolve(detail.episodes[0], source: detail.source, proxyMode: false)
         XCTAssertEqual(url.host, "tv.example.org")
         XCTAssertTrue(url.absoluteString.hasSuffix("&source=s&token=filter"))
+    }
+
+    @MainActor
+    func testSourceRefreshReplacesCachedChoicesAndKeepsCurrentSource() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!,
+                              username: "guest", token: "sources", proxyToken: "")
+        let api = MoonAPI(account: account, configuration: config) { _ in }
+        let json = """
+        [{"title":"Film","source":"playing","id":"1","year":"2025"},
+         {"title":"Film","source":"old","id":"2","year":"2025"}]
+        """
+        let cached = try JSONDecoder().decode([Video].self, from: Data(json.utf8))
+        let film = try XCTUnwrap(Film.grouped(cached).first)
+        let refreshed = try await api.refreshedSources(for: film, keeping: cached[0])
+        XCTAssertEqual(refreshed.map(\.key), ["playing+1", "s+7"])
+        let again = try await api.refreshedSources(for: film, keeping: refreshed.last)
+        XCTAssertEqual(again.map(\.key), ["s+7"])
     }
 
     @MainActor

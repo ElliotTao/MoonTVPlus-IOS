@@ -2,6 +2,20 @@ import XCTest
 @testable import MoonTVPlus
 
 final class MoonUpgradeTests: XCTestCase {
+    func testRefreshMatchesEpisodeAfterReorderingOrURLChange() throws {
+        func video(_ json: String) throws -> Video {
+            try JSONDecoder().decode(Video.self, from: Data(json.utf8))
+        }
+        let original = try video(#"{"episodes":["a","b"],"episodes_titles":["上","下"]}"#)
+        let reordered = try video(#"{"episodes":["b","a","c"]}"#)
+        let renewed = try video(#"{"episodes":["b2","a2"],"episodes_titles":["下","上"]}"#)
+        let removed = try video(#"{"episodes":["a","c"],"episodes_titles":["上","番外"]}"#)
+        XCTAssertEqual(original.matchingEpisode(in: reordered, at: 1), 0)
+        XCTAssertEqual(original.matchingEpisode(in: renewed, at: 1), 0)
+        XCTAssertNil(original.matchingEpisode(in: removed, at: 1))
+        XCTAssertNil(original.matchingEpisode(in: reordered, at: 2))
+    }
+
     @MainActor
     func testPanDirectionUsesDistanceAndDeadZone() {
         XCTAssertNil(PlaybackGestures.classify(CGPoint(x: 1, y: 6), left: false))

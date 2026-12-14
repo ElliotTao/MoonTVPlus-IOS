@@ -95,7 +95,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         } else {
             stop()
             loading = false
-            failure = "播放失败，请重试、换源或检查代理 Token。"
+            failure = "播放失败，请重试或切换视频源。"
         }
     }
 

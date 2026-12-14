@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension Color {
-    static let moon = adaptive(0x148044, 0x4ade80)
+    static let moon = adaptive(0x1a9c55, 0x4ade80)
     static let canvas = adaptive(0xf5f7f8, 0x0b1012)
     static let panel = adaptive(0xffffff, 0x171f22)
     static let onMoon = adaptive(0xffffff, 0x082014)
@@ -153,7 +153,6 @@ struct SettingsView: View {
     @State private var selectedMode = FilterMode.enhanced
     @EnvironmentObject private var api: MoonAPI
     @Environment(\.dismiss) private var dismiss
-    @State private var token = ""
     @State private var failure: String?
 
     var body: some View {
@@ -163,12 +162,6 @@ struct SettingsView: View {
                     Section("当前账号") {
                         LabeledContent("服务器", value: account.server.absoluteString)
                         LabeledContent("用户名", value: account.username)
-                    }
-                    Section {
-                        SecureField("代理 Token（选填）", text: $token)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } footer: {
-                        Text("仅在服务器启用 M3U8 代理鉴权时填写。")
                     }
                     Section {
                         Picker("本机去广告", selection: $selectedMode) {
@@ -210,19 +203,13 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        do {
-                            try api.updateProxyToken(token)
-                            mode = selectedMode
-                            dismiss()
-                        } catch { failure = error.localizedDescription }
+                        mode = selectedMode
+                        dismiss()
                     }
                 }
             }
             .preferredColorScheme(theme.scheme)
-            .onAppear {
-                token = api.account?.proxyToken ?? ""
-                selectedMode = mode
-            }
+            .onAppear { selectedMode = mode }
         }
     }
 }

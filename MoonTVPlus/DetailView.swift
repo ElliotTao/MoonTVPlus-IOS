@@ -17,6 +17,8 @@ struct DetailView: View {
     @State private var probeID = UUID()
     @State private var loadID = UUID()
     @State private var reload = UUID()
+    @State private var discoveryID = UUID()
+    @State private var creditsID = UUID()
     @State private var showSources = false
     @State private var showPoster = false
     @State private var reversed = false
@@ -42,6 +44,14 @@ struct DetailView: View {
             }
             .padding(20).frame(maxWidth: 850)
             .background(ScrollTarget(enabled: router.action == nil))
+        }
+        .refreshable {
+            async let info: Void = loadCredits()
+            let selection = loadID
+            await discover(refreshing: true)
+            // Choosing a new source already starts its own detail request.
+            if selection == loadID, !Task.isCancelled { await load(refreshing: true) }
+            await info
         }
         .background(Color.canvas.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
@@ -70,7 +80,7 @@ struct DetailView: View {
                 Button { showPoster = false } label: { Image(systemName: "xmark").padding().background(.thinMaterial, in: Circle()) }.padding()
             }
         }
-        .task { credits = await api.credits(for: film) }
+        .task { await loadCredits() }
         .task(id: reload) { await discover() }
         .task(id: loadID) { await load() }
         .task(id: probeID) { await probe() }
@@ -165,6 +175,7 @@ struct DetailView: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
+            .refreshable { await discover(refreshing: true) }
             .navigationTitle("全部视频源").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("关闭") { showSources = false } }
         }.presentationDetents([.medium, .large])
@@ -195,8 +206,32 @@ struct DetailView: View {
         router.playback = PlaybackRequest(video: video, index: number, seconds: seconds, choices: sources)
     }
 
-    private func discover() async {
-        guard sources.isEmpty else { return }
+    private func loadCredits() async {
+        let id = UUID()
+        creditsID = id
+        let info = await api.credits(for: film)
+        if !Task.isCancelled, creditsID == id { credits = info }
+    }
+
+    private func discover(refreshing: Bool = false) async {
+        guard refreshing || sources.isEmpty else { return }
+        let id = UUID()
+        discoveryID = id
+        if refreshing {
+            let current = selected
+            do {
+                let found = try await api.refreshedSources(for: film, keeping: current)
+                guard !Task.isCancelled, discoveryID == id, selected?.id == current?.id else { return }
+                sources = found
+                if selected == nil, let first = found.first { choose(first) }
+                if found.isEmpty { failure = "暂未找到匹配片源" }
+            } catch {
+                guard !Task.isCancelled, discoveryID == id else { return }
+                if sources.isEmpty { failure = error.localizedDescription }
+                else { message = error.localizedDescription }
+            }
+            return
+        }
         failure = nil
         var found = film.sources
         let last = library.history(film)
@@ -209,10 +244,13 @@ struct DetailView: View {
         if film.sources.count < 2 {
             do {
                 let matches = try await api.sources(for: film)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, discoveryID == id else { return }
                 var seen = Set(found.map(\.id))
                 found += matches.filter { seen.insert($0.id).inserted }
-            } catch { if found.isEmpty { failure = error.localizedDescription; return } }
+            } catch {
+                guard !Task.isCancelled, discoveryID == id else { return }
+                if found.isEmpty { failure = error.localizedDescription; return }
+            }
         }
         sources = found
         if selected == nil, let first = found.first { choose(first) }
@@ -229,18 +267,27 @@ struct DetailView: View {
         probeID = UUID()
     }
 
-    private func load() async {
-        guard let selected, video == nil else { return }
+    private func load(refreshing: Bool = false) async {
+        guard let selected, refreshing || video == nil else { return }
         let id = loadID
         do {
             let detail = try await api.detail(selected)
             guard !Task.isCancelled, id == loadID else { return }
-            if let previousLabel, let matched = detail.episodeTitles.firstIndex(of: previousLabel) { index = matched }
+            if let video {
+                index = video.matchingEpisode(in: detail, at: index) ?? 0
+            } else if let previousLabel, let matched = detail.episodeTitles.firstIndex(of: previousLabel) {
+                index = matched
+            }
             if !detail.episodes.indices.contains(index) { index = 0 }
             video = detail
             failure = nil
+            if refreshing { probes[detail.key] = nil }
             probeID = UUID()
-        } catch { if !Task.isCancelled && id == loadID { failure = error.localizedDescription } }
+        } catch {
+            guard !Task.isCancelled, id == loadID else { return }
+            if video == nil { failure = error.localizedDescription }
+            else { message = error.localizedDescription }
+        }
     }
 
     private func probe() async {

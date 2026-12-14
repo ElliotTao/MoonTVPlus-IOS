@@ -138,12 +138,22 @@ extension MoonAPI {
 
     func sources(for film: Film) async throws -> [Video] {
         if film.sources.count > 1 { return film.sources }
+        return try await refreshedSources(for: film, keeping: nil)
+    }
+
+    func refreshedSources(for film: Film, keeping current: Video?) async throws -> [Video] {
         let found = try await search(film.title)
         let matches = found.filter { Film.normalized($0.title) == Film.normalized(film.title) }
-        let exact = matches.filter { $0.year == film.year }
-        if !exact.isEmpty { return exact }
-        if film.year.isEmpty, Set(matches.map(\.year)).count == 1 { return matches }
-        return matches.filter { $0.year.isEmpty }
+        var result = matches.filter { $0.year == film.year }
+        if result.isEmpty {
+            result = film.year.isEmpty && Set(matches.map(\.year)).count == 1
+                ? matches : matches.filter { $0.year.isEmpty }
+        }
+        // A source can still be playable even if it drops out of the latest search.
+        if let current, !result.contains(where: { $0.id == current.id }) {
+            result.insert(current, at: 0)
+        }
+        return result
     }
 
     func credits(for film: Film) async -> Credits {
