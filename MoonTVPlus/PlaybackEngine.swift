@@ -40,7 +40,9 @@ final class PlaybackEngine: ObservableObject, MediaPlayerDelegate {
         ended = false
         let options = KSOptions()
         KSOptions.logLevel = .panic
-        options.userAgent = "MoonTVPlus APP/1.0 (iOS)"
+        // KSPlayer's userAgent applies only to FFmpeg. AVFoundation reads avOptions.
+        options.userAgent = PlaybackURL.userAgent
+        options.avOptions[AVURLAssetHTTPUserAgentKey] = PlaybackURL.userAgent
         options.isAccurateSeek = true
         options.formatContextOptions["rw_timeout"] = 12_000_000
         options.formatContextOptions["protocol_whitelist"] = "http,https,tcp,tls,crypto,data,httpproxy"

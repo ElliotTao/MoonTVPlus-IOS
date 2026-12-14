@@ -69,6 +69,41 @@ final class HLSFilterTests: XCTestCase {
         XCTAssertNil(HLSFilter.videoPTS([]))
     }
 
+    func testFilteredPlaybackPlan() async throws {
+        let source = try PlaylistServer("""
+        #EXTM3U
+        #EXT-X-TARGETDURATION:5
+        #EXTINF:4,
+        first.ts
+        #EXT-X-CUE-OUT:5
+        #EXTINF:5,
+        break.ts
+        #EXT-X-CUE-IN
+        #EXTINF:4,
+        last.ts?sig=a%2Bb
+        #EXT-X-ENDLIST
+        """)
+        defer { withExtendedLifetime(source) {} }
+        let url = try await source.start()
+        let port = try XCTUnwrap(url.port)
+        let account = Account(server: base, username: "", token: "demo", proxyToken: "")
+        let standard = await PlaybackPlan.make(url: url, account: account, mode: .standard)
+        XCTAssertNil(standard.filtered)
+        XCTAssertEqual(standard.original, url)
+        for mode in [FilterMode.enhanced, .deep] {
+            let plan = await PlaybackPlan.make(url: url, account: account, mode: mode)
+            defer { withExtendedLifetime(plan) {} }
+            XCTAssertEqual(plan.removed, 5)
+            let local = try XCTUnwrap(plan.filtered)
+            let (data, _) = try await URLSession.shared.data(from: local)
+            let text = String(decoding: data, as: UTF8.self)
+            XCTAssertTrue(text.contains("http://127.0.0.1:\(port)/first.ts"))
+            XCTAssertTrue(text.contains("/last.ts?sig=a%2Bb"))
+            XCTAssertTrue(text.contains("#EXT-X-DISCONTINUITY"))
+            XCTAssertFalse(text.contains("break.ts"))
+        }
+    }
+
     func testLoopbackAndAuthScope() async throws {
         let text = "#EXTM3U\n#EXT-X-ENDLIST\n"
         let server = try PlaylistServer(text)

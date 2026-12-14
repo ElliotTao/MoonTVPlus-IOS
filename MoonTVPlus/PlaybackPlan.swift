@@ -97,7 +97,7 @@ struct PlaybackPlan {
         guard mode != .standard, path.hasSuffix(".m3u8") || path.hasSuffix("/proxy-m3u8") ||
                 path.hasSuffix("/m3u8") || path.contains("/m3u8/") else { return result }
         let config = URLSessionConfiguration.ephemeral
-        config.httpAdditionalHeaders = ["User-Agent": "MoonTVPlus APP/1.0 (iOS)"]
+        config.httpAdditionalHeaders = ["User-Agent": PlaybackURL.userAgent]
         config.timeoutIntervalForResource = 6
         config.urlCache = nil
         if let cookie = result.cookie { config.httpCookieStorage?.setCookie(cookie) }

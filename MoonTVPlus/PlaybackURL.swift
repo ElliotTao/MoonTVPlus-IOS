@@ -1,6 +1,7 @@
 import Foundation
 
 struct PlaybackURL {
+    static let userAgent = "MoonTVPlus APP/1.0 (iOS)"
     let server: URL
     let proxyToken: String
 

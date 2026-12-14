@@ -53,7 +53,7 @@ final class MoonAPI: ObservableObject {
         var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
         if !query.isEmpty { parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
         var request = URLRequest(url: try parts.requestURL())
-        request.setValue("MoonTVPlus APP/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue(PlaybackURL.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
