@@ -137,18 +137,11 @@ final class MoonAPI: ObservableObject {
         let body = ["username": username.trimmed, "password": password]
         let result = try await send(request("login", server: server, body: body), as: LoginResponse.self)
         guard result.ok, !result.token.isEmpty else { throw AppError.message("登录失败") }
-        let signedIn = Account(server: server, username: username.trimmed, token: result.token, proxyToken: "")
+        let signedIn = Account(server: server, username: username.trimmed, token: result.token)
         try save(signedIn)
         generation += 1
         account = signedIn
         notice = nil
-    }
-
-    func updateProxyToken(_ value: String) throws {
-        guard var current = account else { throw AppError.expired }
-        current.proxyToken = value.trimmed
-        try save(current)
-        account = current
     }
 
     func logout() throws {

@@ -107,7 +107,7 @@ struct DetailView: View {
                 CoverLink(film: film, tap: { showPoster = true }) { Poster(film: film).frame(width: 110) }
                 VStack(alignment: .leading, spacing: 10) {
                     Text(film.title).font(.title2.bold())
-                    if !film.rate.isEmpty { Label(film.rate, systemImage: "star").foregroundStyle(Color.moon) }
+                    if !film.rate.isEmpty { Label(film.rate, systemImage: "star").foregroundStyle(Color.moonText) }
                     Text([film.year, video?.remarks ?? film.first?.remarks ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(.secondary)
                     if record != nil { Button("从头播放") { start(0, resume: false) }.disabled(video == nil) }
@@ -146,7 +146,7 @@ struct DetailView: View {
             HStack(spacing: 8) {
                 if let key = selected?.key, let result = probes[key] {
                     if let quality = result.quality { Text(quality) }
-                    if let speed = result.speed { Text(speed).foregroundStyle(Color.moon) }
+                    if let speed = result.speed { Text(speed).foregroundStyle(Color.moonText) }
                     if let latency = result.latency { Text(latency) }
                     if result.quality == nil && result.speed == nil && result.latency == nil { Text("暂无测速数据") }
                 } else if video != nil { ProgressView().controlSize(.small); Text("正在测速…") }
@@ -160,25 +160,20 @@ struct DetailView: View {
     }
 
     private var sourceList: some View {
-        NavigationStack {
-            List(sources) { source in
-                Button { choose(source); showSources = false } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text(source.sourceName).font(.headline)
-                            let result = probes[source.key]
-                            Text([result?.summary ?? (source.id == selected?.id ? "测速中" : "未测速"), result?.bitrate ?? ""]
-                                .filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if source.id == selected?.id { Image(systemName: "checkmark").foregroundStyle(Color.moon) }
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
+        ChoicePanel(title: "全部视频源", close: { showSources = false }) {
+            ChoiceGrid(options: sources, selected: selected, label: \.sourceName, detail: sourceSummary,
+                       minimum: 148) { source in
+                choose(source)
+                showSources = false
             }
             .refreshable { await discover(refreshing: true) }
-            .navigationTitle("全部视频源").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("关闭") { showSources = false } }
-        }.presentationDetents([.medium, .large])
+        }
+    }
+
+    private func sourceSummary(_ source: Video) -> String {
+        let result = probes[source.key]
+        let summary = result?.summary ?? (source.id == selected?.id ? "测速中" : "未测速")
+        return [summary, result?.bitrate ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder private func episodes(_ detail: Video) -> some View {

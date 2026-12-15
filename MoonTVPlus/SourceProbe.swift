@@ -24,9 +24,8 @@ struct SourceProbe {
     }
 
     static func run(_ video: Video, index: Int, account: Account, timeout: Int) async -> SourceProbe {
-        let resolver = PlaybackURL(server: account.server, proxyToken: account.proxyToken)
-        guard video.episodes.indices.contains(index),
-              let target = try? resolver.resolve(video.episodes[index], source: video.source, proxyMode: video.proxyMode) else { return SourceProbe() }
+        let resolver = PlaybackURL(server: account.server)
+        guard let target = try? resolver.episode(video, at: index) else { return SourceProbe() }
         let config = URLSessionConfiguration.ephemeral
         config.httpAdditionalHeaders = ["User-Agent": PlaybackURL.userAgent]
         config.urlCache = nil
@@ -47,7 +46,7 @@ struct SourceProbe {
             do {
                 try Task.checkCancellation()
                 var request = URLRequest(url: url)
-                if url.host == account.server.host {
+                if resolver.isSite(url) {
                     request.setValue(account.server.absoluteString, forHTTPHeaderField: "Referer")
                 }
                 let start = ProcessInfo.processInfo.systemUptime

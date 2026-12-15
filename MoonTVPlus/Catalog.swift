@@ -115,12 +115,27 @@ private struct CatalogItem: Decodable {
     }
 }
 
-private struct CatalogResult: Decodable {
+struct CatalogResult: Decodable {
     let films: [Film]
+    private let received: Int?
+
+    init(schedule: [Film]) {
+        films = schedule
+        received = nil
+    }
+
+    // The first recommendation page can report total=8 even when start=8 has more.
+    // Count all entries in the offset, including non-film cards and duplicates.
+    func nextStart(after start: Int, added: Int) -> Int? {
+        guard let received, added > 0 else { return nil }
+        return start + received
+    }
+
     enum CodingKeys: String, CodingKey { case list, items }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         let items = try box.decode([CatalogItem].self, forKey: box.contains(.list) ? .list : .items)
+        received = items.count
         var seen = Set<String>()
         films = items.compactMap { item in
             guard !item.id.isEmpty, !item.title.isEmpty, ["", "movie", "tv"].contains(item.type),
@@ -204,16 +219,20 @@ extension MoonAPI {
     }
 
     func browse(_ filter: BrowseFilter, start: Int = 0) async throws -> [Film] {
+        try await browsePage(filter, start: start).films
+    }
+
+    func browsePage(_ filter: BrowseFilter, start: Int) async throws -> CatalogResult {
         if filter.calendar {
             let schedule = try await get("bangumi/calendar", as: [Schedule].self)
             let items = schedule.first { $0.weekday.id == filter.day }?.items ?? []
-            return items.map { series in
+            return CatalogResult(schedule: items.map { series in
                 let title = (series.name_cn ?? "").isEmpty ? series.name : (series.name_cn ?? series.name)
                 let poster = series.images?["large"] ?? series.images?["common"] ?? series.images?["medium"] ?? ""
                 let rate = series.rating?.score.map { String(format: "%.1f", $0) } ?? ""
                 return Film(id: String(series.id), title: title, poster: poster,
                             year: String((series.air_date ?? "").prefix(4)), rate: rate, anime: true)
-            }
+            })
         }
         let query = filter.query(start: start)
         let path = filter.section == 0 ? "categories" : "recommends"
@@ -225,7 +244,7 @@ extension MoonAPI {
            let data = try? JSONEncoder().encode(HotPage(films: result.films)) {
             UserDefaults.standard.set(data, forKey: key)
         }
-        return result.films
+        return result
     }
 
     func sources(for film: Film) async throws -> [Video] {

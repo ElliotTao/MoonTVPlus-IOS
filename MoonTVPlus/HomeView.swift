@@ -69,7 +69,7 @@ struct ChannelList<Content: View>: View {
                 content()
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 10).padding(.bottom, 104)
+            .padding(.top, 10).padding(.bottom, 76)
             .background(ScrollTarget(enabled: active))
         }
     }
@@ -146,21 +146,14 @@ struct HomeView: View {
     }
 
     private var history: some View {
-        LazyVStack(spacing: 14) {
-            if library.records.isEmpty { empty("还没有播放记录", "clock") }
-            ForEach(library.records) { item in
+        let records = library.records
+        return LazyVStack(spacing: 12) {
+            if records.isEmpty { empty("还没有播放记录", "clock") }
+            ForEach(records) { item in
                 CoverLink(film: item.film, resume: true) {
-                    HStack(spacing: 14) {
-                        Poster(film: item.film).frame(width: 78)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(item.entry.title).font(.headline).lineLimit(2)
-                            Text(item.caption).font(.subheadline).foregroundStyle(.secondary)
-                            ProgressView(value: item.entry.progress)
-                            Text(Date(timeIntervalSince1970: item.entry.save_time / 1000), style: .relative)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
+                    HistoryRow(item: item)
                 }
+                .accessibilityValue(item.caption)
             }
         }.padding(.horizontal)
     }
@@ -211,30 +204,79 @@ struct HomeView: View {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { channel = page }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: page.icon).font(.system(size: 21, weight: .regular))
+                        Image(systemName: page.icon).font(.system(size: 20, weight: .regular))
                         if selected { Text(page.rawValue).font(.subheadline.weight(.semibold)).lineLimit(1) }
                     }
                     .foregroundStyle(selected ? Color.onMoon : Color.primary.opacity(0.7))
-                    .frame(minWidth: selected ? 82 : 44, maxWidth: .infinity, minHeight: 48)
+                    .frame(minWidth: selected ? 82 : 44, maxWidth: .infinity, minHeight: 44)
                     .background { if selected { Capsule().fill(Color.moon).matchedGeometryEffect(id: "tab", in: navigation) } }
                     .contentShape(Capsule())
                 }
                 .accessibilityLabel(page.rawValue).accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(8).frame(maxWidth: 510)
+        .padding(4).frame(maxWidth: 510)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.15), lineWidth: 1))
         .shadow(color: .black.opacity(0.16), radius: 18, y: 7)
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 3)
+    }
+}
+
+private struct HistoryRow: View {
+    let item: SavedFilm
+
+    var body: some View {
+        let entry = item.entry
+        let known = (entry.total_time ?? 0) > 0
+        HStack(spacing: 14) {
+            Poster(film: item.film).frame(width: 74)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Text(entry.title).font(.headline).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Image(systemName: "play.fill").font(.caption.bold())
+                        .foregroundStyle(Color.onMoon).frame(width: 30, height: 30)
+                        .background(Color.moon, in: Circle())
+                }
+                Text([item.episodeLabel, entry.source_name].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 2)
+                HStack {
+                    Text(item.timeLabel)
+                    Spacer(minLength: 4)
+                    if known {
+                        Text("\(Int(entry.progress * 100))%")
+                            .fontWeight(.semibold).foregroundStyle(Color.moonText)
+                    }
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if known { ProgressView(value: entry.progress).tint(.moon) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
     }
 }
 
 extension SavedFilm {
+    var episodeLabel: String {
+        let count = entry.total_episodes ?? 0
+        if count == 1 { return "正片" }
+        let index = entry.episode + 1
+        return count >= index ? "第 \(index) 集 / 共 \(count) 集" : "第 \(index) 集"
+    }
+
+    var timeLabel: String {
+        let elapsed = playbackClock(entry.play_time ?? 0)
+        guard let total = entry.total_time, total > 0 else { return "已看 " + elapsed }
+        return elapsed + " / " + playbackClock(total)
+    }
+
     var caption: String {
-        let seconds = Int(max(0, min(3599999, entry.play_time ?? 0)))
-        let time = String(format: "%02d:%02d", seconds / 60, seconds % 60)
-        return "第 \(entry.episode + 1) 集 · \(time) · \(entry.source_name)"
+        let episode = entry.total_episodes == 1 ? "正片" : "第 \(entry.episode + 1) 集"
+        return [episode, playbackClock(entry.play_time ?? 0), entry.source_name]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 

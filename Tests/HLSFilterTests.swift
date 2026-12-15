@@ -84,19 +84,27 @@ final class HLSFilterTests: XCTestCase {
         #EXT-X-ENDLIST
         """)
         defer { withExtendedLifetime(source) {} }
-        let url = try await source.start()
+        let playlistURL = try await source.start()
+        var legacy = URLComponents(string: "https://tv.example/api/proxy-m3u8")!
+        legacy.queryItems = [URLQueryItem(name: "url", value: playlistURL.absoluteString)]
+        let site = URL(string: "https://tv.example")!
+        let url = try PlaybackURL(server: site).resolve(legacy.requestURL().absoluteString)
+        XCTAssertEqual(url, playlistURL)
         let port = try XCTUnwrap(url.port)
-        let account = Account(server: base, username: "", token: "demo", proxyToken: "")
+        let account = Account(server: site, username: "", token: "demo")
         let standard = await PlaybackPlan.make(url: url, account: account, mode: .standard)
         XCTAssertNil(standard.filtered)
         XCTAssertEqual(standard.original, url)
         for mode in [FilterMode.enhanced, .deep] {
             let plan = await PlaybackPlan.make(url: url, account: account, mode: mode)
             defer { withExtendedLifetime(plan) {} }
+            XCTAssertEqual(plan.original, playlistURL)
+            XCTAssertNil(plan.cookie)
             XCTAssertEqual(plan.removed, 5)
             let local = try XCTUnwrap(plan.filtered)
             let (data, _) = try await URLSession.shared.data(from: local)
             let text = String(decoding: data, as: UTF8.self)
+            XCTAssertFalse(text.contains("tv.example"))
             XCTAssertTrue(text.contains("http://127.0.0.1:\(port)/first.ts"))
             XCTAssertTrue(text.contains("/last.ts?sig=a%2Bb"))
             XCTAssertTrue(text.contains("#EXT-X-DISCONTINUITY"))
@@ -120,9 +128,9 @@ final class HLSFilterTests: XCTestCase {
         XCTAssertEqual(response.mimeType, "application/vnd.apple.mpegurl")
         XCTAssertEqual(String(decoding: data, as: UTF8.self), text)
         withExtendedLifetime(server) {}
-        let account = Account(server: URL(string: "https://tv.example")!, username: "", token: "demo", proxyToken: "")
+        let account = Account(server: URL(string: "https://tv.example")!, username: "", token: "demo")
         XCTAssertNil(PlaybackPlan(url: base, account: account).cookie)
-        let vod = account.server.appendingPathComponent("api/proxy/vod/m3u8")
-        XCTAssertEqual(PlaybackPlan(url: vod, account: account).cookie?.path, "/api/proxy/vod/")
+        let library = account.server.appendingPathComponent("api/openlist/play")
+        XCTAssertEqual(PlaybackPlan(url: library, account: account).cookie?.path, "/api/openlist/play")
     }
 }

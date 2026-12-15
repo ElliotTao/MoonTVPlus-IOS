@@ -5,7 +5,6 @@ struct Account: Codable {
     let server: URL
     let username: String
     var token: String
-    var proxyToken: String
 }
 
 enum Keychain {

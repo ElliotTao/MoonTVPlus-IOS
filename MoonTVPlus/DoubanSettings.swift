@@ -108,10 +108,8 @@ struct DoubanSettingsView: View {
     @ViewBuilder private func picker(_ title: String, _ route: Binding<DoubanRoute>,
                                      extra: DoubanRoute.Kind, backup: Bool = false) -> some View {
         let options: [DoubanRoute.Kind] = [.direct, .server, .tencent, .ali, extra, .custom]
-        Picker(title, selection: route.kind) {
-            ForEach(options, id: \.self) { kind in Text(kind.rawValue).tag(kind) }
-            if backup { Text("不使用备用").tag(DoubanRoute.Kind.off) }
-        }
+        SettingChoice(title: title, selection: route.kind, options: backup ? options + [.off] : options,
+                      label: \.rawValue)
         if route.wrappedValue.kind == .custom {
             TextField("https://example.com/proxy?url=", text: route.prefix)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()

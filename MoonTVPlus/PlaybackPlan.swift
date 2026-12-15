@@ -95,19 +95,29 @@ struct PlaybackPlan {
 
     init(url: URL, account: Account) {
         original = url
-        let path = account.server.appendingPathComponent("api/proxy/vod").path + "/"
-        if url.scheme == "https", url.host == account.server.host, url.port == account.server.port,
-           url.path.contains("/api/"), !url.path.hasSuffix("/api/proxy-m3u8") {
+        let api = account.server.appendingPathComponent("api").path + "/"
+        // Private libraries can return a site-relative playback API instead of a CDN URL.
+        if url.scheme == "https", PlaybackURL(server: account.server).isSite(url),
+           url.path.hasPrefix(api) || url.path.hasPrefix("/api/") {
             cookie = HTTPCookie(properties: [.name: "auth", .value: account.token, .originURL: account.server,
-                                             .path: url.path.hasPrefix(path) ? path : url.path, .secure: "TRUE"])
+                                             .path: url.path, .secure: "TRUE"])
         } else { cookie = nil }
+    }
+
+    var mayBePlaylist: Bool {
+        let path = original.path.lowercased()
+        if path.hasSuffix(".m3u8") || path.hasSuffix(".m3u") || path.hasSuffix("/m3u8") || path.contains("/m3u8/") {
+            return true
+        }
+        // Direct HLS URLs can be signed endpoints with no filename. Avoid probing
+        // private library redirects or known progressive downloads.
+        let files = ["mp4", "m4v", "mov", "flv", "webm", "mkv", "avi", "ts", "m2ts", "mpg", "mpeg", "wmv"]
+        return cookie == nil && !files.contains(original.pathExtension.lowercased())
     }
 
     static func make(url: URL, account: Account, mode: FilterMode) async -> PlaybackPlan {
         var result = PlaybackPlan(url: url, account: account)
-        let path = url.path.lowercased()
-        guard mode != .standard, path.hasSuffix(".m3u8") || path.hasSuffix("/proxy-m3u8") ||
-                path.hasSuffix("/m3u8") || path.contains("/m3u8/") else { return result }
+        guard mode != .standard, result.mayBePlaylist else { return result }
         let config = URLSessionConfiguration.ephemeral
         config.httpAdditionalHeaders = ["User-Agent": PlaybackURL.userAgent]
         config.timeoutIntervalForResource = 6
@@ -120,16 +130,16 @@ struct PlaybackPlan {
             var seen = Set<URL>()
             for _ in 0..<4 {
                 guard seen.insert(next).inserted else { break }
-                var request = URLRequest(url: next)
-                if next.host == account.server.host, next.path.hasSuffix("/api/proxy/vod/m3u8") {
-                    request.setValue(account.server.absoluteString, forHTTPHeaderField: "Referer")
-                }
-                let (bytes, response) = try await session.bytes(for: request)
+                let (bytes, response) = try await session.bytes(from: next)
                 guard let base = response.url, (response as? HTTPURLResponse)?.statusCode == 200 else { break }
                 var data = Data()
                 for try await byte in bytes {
                     if data.count >= 2_097_152 { return result }
                     data.append(byte)
+                    if data.count == 64 {
+                        let prefix = String(decoding: data, as: UTF8.self).trimmed
+                        guard prefix.hasPrefix("#EXTM3U") else { return result }
+                    }
                 }
                 let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
                     .map { String($0).trimmed }.filter { !$0.isEmpty }
@@ -140,7 +150,8 @@ struct PlaybackPlan {
                     let extra = list.candidates(deep: true).filter { !cuts.contains($0) }
                     // A maximum of four additional triplets; do not scan every segment.
                     let checks = Array((cuts + extra).prefix(4))
-                    await withTaskGroup(of: (Range<Int>, Bool?).self) { group in
+                    typealias ClipCheck = (Range<Int>, Bool?)
+                    await withTaskGroup(of: ClipCheck.self) { group in
                         for range in checks {
                             group.addTask { (range, await list.confirm(range, session: session)) }
                         }

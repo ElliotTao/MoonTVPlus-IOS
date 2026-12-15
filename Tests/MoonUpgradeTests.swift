@@ -6,7 +6,7 @@ final class MoonUpgradeTests: XCTestCase {
     func testPlayerPanelsAdaptToRotation() throws {
         let phone = CGSize(width: 844, height: 390)
         let tablet = CGSize(width: 1194, height: 834)
-        for panel in [PlayerScreen.Panel.episodes, .sources] {
+        for panel in [PlayerScreen.Panel.episodes, .sources, .speed, .more, .aspect, .timer, .audio, .subtitles, .filtering] {
             XCTAssertEqual(try XCTUnwrap(panel.drawerWidth(in: phone)), 337.6, accuracy: 0.01)
             XCTAssertEqual(try XCTUnwrap(panel.drawerWidth(in: tablet)), 477.6, accuracy: 0.01)
             XCTAssertNil(panel.drawerWidth(in: CGSize(width: phone.height, height: phone.width)))
@@ -39,7 +39,7 @@ final class MoonUpgradeTests: XCTestCase {
 
     func testDeletedSegmentsMapToServerTimeline() throws {
         let server = try XCTUnwrap(URL(string: "https://tv.example.org"))
-        let account = Account(server: server, username: "user", token: "", proxyToken: "")
+        let account = Account(server: server, username: "user", token: "")
         var plan = PlaybackPlan(url: server, account: account)
         plan.cuts = [10..<12, 12..<14, 30..<33]
         XCTAssertEqual(plan.localTime(13), 10)
@@ -78,14 +78,50 @@ final class MoonUpgradeTests: XCTestCase {
         XCTAssertEqual(query["region"], "日本")
     }
 
+    func testShortMoviePageUsesRawCountEvenWhenTotalIsStale() throws {
+        let json = """
+        {"total":8,"count":25,"start":0,"items":[
+            {"type":"playlist"},{"type":"movie","id":1,"title":"A"},{"type":"movie","id":2,"title":"B"},
+            {"type":"movie","id":3,"title":"C"},{"type":"ad"},{"type":"movie","id":4,"title":"D"},
+            {"type":"playlist"},{"type":"movie","id":5,"title":"E"}]}
+        """
+        let page = try JSONDecoder().decode(CatalogResult.self, from: Data(json.utf8))
+        XCTAssertEqual(page.films.map(\.title), ["A", "B", "C", "D", "E"])
+        let start = try XCTUnwrap(page.nextStart(after: 0, added: page.films.count))
+        XCTAssertEqual(start, 8)
+        var filter = BrowseFilter(channel: .movie)
+        filter.section = 1
+        let url = try filter.doubanURL(start: start)
+        XCTAssertEqual(url.path, "/rexxar/api/v2/movie/recommend")
+        let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(fields?.first { $0.name == "start" }?.value, "8")
+        XCTAssertNil(page.nextStart(after: start, added: 0))
+        XCTAssertNil(CatalogResult(schedule: page.films).nextStart(after: 0, added: 5))
+    }
+
+    func testHistoryLabels() throws {
+        let json = #"{"title":"Film","source_name":"Source","index":1,"total_episodes":1,"play_time":3710,"total_time":7250,"save_time":0}"#
+        var entry = try JSONDecoder().decode(WatchEntry.self, from: Data(json.utf8))
+        let film = SavedFilm(id: "site+1", entry: entry)
+        XCTAssertEqual(film.episodeLabel, "正片")
+        XCTAssertEqual(film.timeLabel, "1:01:50 / 2:00:50")
+        entry.index = 3
+        entry.total_episodes = 12
+        entry.total_time = nil
+        entry.play_time = 65
+        let series = SavedFilm(id: "site+2", entry: entry)
+        XCTAssertEqual(series.episodeLabel, "第 3 集 / 共 12 集")
+        XCTAssertEqual(series.timeLabel, "已看 01:05")
+    }
+
     func testRecordIndexAndAccountKeys() throws {
         let json = #"{"title":"Film","source_name":"source","index":2,"total_episodes":12,"play_time":90,"total_time":180,"save_time":1700000000000}"#
         let record = try JSONDecoder().decode(WatchEntry.self, from: Data(json.utf8))
         XCTAssertEqual(record.episode, 1)
         XCTAssertEqual(record.progress, 0.5)
         let url = try XCTUnwrap(URL(string: "https://tv.example.org"))
-        var a = Account(server: url, username: "guest", token: "old", proxyToken: "")
-        let b = Account(server: url, username: "other", token: "old", proxyToken: "")
+        var a = Account(server: url, username: "guest", token: "old")
+        let b = Account(server: url, username: "other", token: "old")
         let scope = a.scope
         a.token = "new"
         XCTAssertEqual(scope, a.scope)

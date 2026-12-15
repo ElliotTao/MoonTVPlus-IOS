@@ -36,6 +36,7 @@ struct PlayerScreen: View {
     @State private var interrupted = false
     @State private var panel: Panel?
     @State private var stopAt: Date?
+    @State private var stopMinutes = 0
     @State private var stopAfter = false
     @State private var finished = false
     @State private var lastSaved = Date()
@@ -45,7 +46,16 @@ struct PlayerScreen: View {
     private let timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     enum Panel: String, Identifiable {
         case sources = "换源", episodes = "选集", skip = "片头片尾"
+        case speed = "播放倍速", more = "更多设置", aspect = "画面比例", timer = "定时关闭"
+        case audio = "音轨", subtitles = "字幕", filtering = "本机去广告"
         var id: String { rawValue }
+
+        var hasParent: Bool {
+            switch self {
+            case .aspect, .timer, .audio, .subtitles, .filtering: return true
+            default: return false
+            }
+        }
 
         func drawerWidth(in size: CGSize) -> CGFloat? {
             guard self != .skip, size.width > size.height else { return nil }
@@ -121,9 +131,9 @@ struct PlayerScreen: View {
                               height: geometry.size.height + safe.top + safe.bottom)
             let width = panel?.drawerWidth(in: size)
             // Keep one selection across rotation, with only one presentation active.
-            let sheet = Binding<Panel?>(
-                get: { panel?.drawerWidth(in: size) == nil ? panel : nil },
-                set: { if panel?.drawerWidth(in: size) == nil { panel = $0 } }
+            let sheet = Binding<Bool>(
+                get: { panel != nil && panel?.drawerWidth(in: size) == nil },
+                set: { if !$0 && panel?.drawerWidth(in: size) == nil { panel = nil } }
             )
             screen
                 .foregroundStyle(.white).buttonStyle(.plain)
@@ -152,10 +162,12 @@ struct PlayerScreen: View {
                     .allowsHitTesting(width != nil)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: width != nil)
                 }
-                .sheet(item: sheet) { item in
-                    panelView(item)
-                        .presentationDetents([.medium, .large])
-                        .preferredColorScheme(theme.scheme)
+                .sheet(isPresented: sheet) {
+                    if let panel {
+                        panelView(panel)
+                            .presentationDetents([.medium, .large])
+                            .preferredColorScheme(theme.scheme)
+                    }
                 }
         }
     }
@@ -247,60 +259,89 @@ struct PlayerScreen: View {
             if engine.canPicture {
                 Button { engine.togglePicture() } label: { icon("pip.enter") }.accessibilityLabel("画中画")
             }
-            Menu { options } label: { icon("ellipsis.circle") }.accessibilityLabel("更多")
+            Button { panel = .more } label: { icon("ellipsis.circle") }.accessibilityLabel("更多")
         }
         .padding(.horizontal, 8).padding(.bottom, 12)
         .background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea().allowsHitTesting(false))
     }
 
-    @ViewBuilder private var options: some View {
-        Toggle("自动连播", isOn: $autoplay)
-        Button("片头片尾") { panel = .skip }
-        Picker("画面比例", selection: $engine.aspect) {
-            ForEach(["原始比例","铺满屏幕","16:9","4:3"], id: \.self) { Text($0).tag($0) }
-        }.pickerStyle(.menu)
-        Menu("定时关闭") {
-            Button("关闭定时") { stopAfter = false; stopAt = nil }
-            ForEach([15,30,60,90], id: \.self) { minutes in
-                Button("\(minutes) 分钟") {
-                    stopAt = Date().addingTimeInterval(Double(minutes * 60))
-                    stopAfter = false
-                    show("\(minutes) 分钟后暂停")
+    private var options: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Toggle("自动连播", isOn: $autoplay).tint(.moon).frame(minHeight: 48)
+                option(.skip)
+                option(.aspect, value: engine.aspect)
+                option(.timer, value: timerLabel(timerSelection))
+                if engine.audioNames.count > 1 {
+                    option(.audio, value: trackLabel(.audio))
                 }
-            }
-            Button("本集结束") { stopAfter = true; stopAt = nil; show("本集结束后暂停") }
-        }
-        if engine.audioNames.count > 1 {
-            Menu("音轨") {
-                ForEach(engine.audioNames.indices, id: \.self) { i in
-                    Button(engine.audioNames[i]) { engine.select(.audio, index: i) }
+                if !engine.subtitleNames.isEmpty {
+                    option(.subtitles, value: trackLabel(.subtitle))
                 }
-            }
-        }
-        if !engine.subtitleNames.isEmpty {
-            Menu("字幕") {
-                Button("关闭字幕") { engine.select(.subtitle, index: -1) }
-                ForEach(engine.subtitleNames.indices, id: \.self) { i in
-                    Button(engine.subtitleNames[i]) { engine.select(.subtitle, index: i) }
+                option(.filtering, value: mode.rawValue)
+                Divider()
+                Button(engine.compatible ? "切换默认播放" : "切换兼容播放") {
+                    panel = nil
+                    changeMode()
                 }
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(Color.moonText)
             }
+            .padding(.horizontal, 16)
+            .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12)
+            HStack {
+                Text(String(format: "已缓冲 %.1f 秒", max(0, engine.buffered - engine.position)))
+                if let dropped = engine.droppedFrames { Text("累计丢帧 \(dropped)") }
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.vertical, 12)
         }
-        Menu("本机去广告") {
-            ForEach(FilterMode.allCases, id: \.self) { option in
-                Button { mode = option; switchTo(video, at: engine.webPosition) } label: {
-                    if mode == option { Label(option.rawValue, systemImage: "checkmark") }
-                    else { Text(option.rawValue) }
+    }
+
+    private func option(_ destination: Panel, value: String = "") -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            Button { panel = destination } label: {
+                HStack {
+                    Text(destination.rawValue).fixedSize()
+                    Spacer()
+                    Text(value).foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
+                .frame(minHeight: 48).contentShape(Rectangle())
             }
         }
-        Button(engine.compatible ? "切换默认播放" : "切换兼容播放") { changeMode() }
+    }
+
+    private var timerSelection: Int { stopAfter ? -1 : (stopAt == nil ? 0 : stopMinutes) }
+
+    private func timerLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case -1: return "本集结束"
+        case 0: return "关闭定时"
+        default: return "\(minutes) 分钟"
+        }
+    }
+
+    private func setTimer(_ minutes: Int) {
+        stopMinutes = minutes
+        stopAfter = minutes == -1
+        stopAt = minutes > 0 ? Date().addingTimeInterval(Double(minutes * 60)) : nil
+        panel = nil
+        if minutes != 0 { show(timerLabel(minutes) + "后暂停") }
+    }
+
+    private func trackLabel(_ type: AVMediaType) -> String {
+        let names = type == .audio ? engine.audioNames : engine.subtitleNames
+        let current = type == .audio ? engine.audioIndex : engine.subtitleIndex
+        return names.indices.contains(current) ? names[current] : (type == .audio ? "默认" : "关闭字幕")
     }
 
     private var bottom: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(clock(preview ?? engine.position))
+                Text(playbackClock(preview ?? engine.position))
                 ZStack {
                     ProgressView(value: min(1, engine.buffered / max(1, engine.duration))).tint(.white.opacity(0.45))
                     Slider(value: Binding(get: { min(preview ?? engine.position, max(1, engine.duration)) },
@@ -308,7 +349,7 @@ struct PlayerScreen: View {
                         if !editing { commit() }
                     }.disabled(engine.duration <= 0).accessibilityLabel("播放进度")
                 }
-                Text(clock(engine.duration))
+                Text(playbackClock(engine.duration))
             }.font(.caption.monospacedDigit())
             HStack(spacing: 0) {
                 Button { changeEpisode(index - 1) } label: { icon("backward.end") }
@@ -318,11 +359,9 @@ struct PlayerScreen: View {
                 Button { changeEpisode(index + 1) } label: { icon("forward.end") }
                     .disabled(index + 1 >= video.episodes.count).opacity(index + 1 < video.episodes.count ? 1 : 0.35).accessibilityLabel("下一集")
                 Spacer(minLength: 0)
-                Menu {
-                    ForEach([0.5,0.75,1,1.25,1.5,1.75,2,2.5,3], id: \.self) { rate in
-                        Button(String(format: "%g×", rate)) { speed = rate; engine.speed = Float(rate); reveal(true) }
-                    }
-                } label: { Text(String(format: "%g×", Double(engine.effectiveSpeed))).frame(minWidth: 44, minHeight: 44) }
+                Button { panel = .speed } label: {
+                    Text(PlaybackSpeed.label(Double(engine.effectiveSpeed))).frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("播放倍速")
                 Button("选集") { panel = .episodes }.frame(minWidth: 44, minHeight: 44)
                 Button("换源") { panel = .sources }.frame(minWidth: 44, minHeight: 44)
                 Button {
@@ -338,63 +377,71 @@ struct PlayerScreen: View {
             .ignoresSafeArea().allowsHitTesting(false))
     }
 
-    @ViewBuilder private func panelView(_ panel: Panel) -> some View {
-        if panel == .skip {
+    @ViewBuilder private func panelView(_ current: Panel) -> some View {
+        if current == .skip {
             SkipEditor(settings: library.skip(video), position: engine.webPosition, duration: engine.webDuration) {
                 library.saveSkip(video, settings: $0)
             }
         } else {
-            NavigationStack {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        if let refreshError { Text(refreshError).font(.footnote).foregroundStyle(.secondary).padding() }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
-                            if panel == .sources {
-                                ForEach(choices) { choice in
-                                    Button { self.panel = nil; switchTo(choice, at: engine.webPosition) } label: {
-                                        panelLabel(choice.sourceName, selected: choice.id == video.id)
-                                    }
-                                }
-                            } else {
-                                ForEach(video.episodes.indices, id: \.self) { offset in
-                                    let number = backwards ? video.episodes.count - offset - 1 : offset
-                                    Button { self.panel = nil; changeEpisode(number) } label: {
-                                        panelLabel(video.episodeName(number), selected: index == number)
-                                    }.id(number)
-                                }
-                            }
-                        }.buttonStyle(.plain).padding(12)
-                    }
-                    .refreshable {
-                        if panel == .sources { await refreshSources(reportErrors: true) }
-                        else { await refreshEpisodes() }
-                    }
-                    .onAppear { if panel == .episodes { proxy.scrollTo(index, anchor: .center) } }
-                }
-                .background(Color.canvas.ignoresSafeArea())
-                .navigationTitle(panel.rawValue).navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(Color.canvas, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { self.panel = nil } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        if panel == .episodes { Button(backwards ? "倒序" : "正序") { backwards.toggle() } }
-                    }
-                }
+            ChoicePanel(title: current.rawValue, close: { panel = nil },
+                        back: current.hasParent ? { panel = .more } : nil,
+                        reversed: current == .episodes ? $backwards : nil) {
+                panelContent(current)
             }
-            .tint(.moon)
         }
     }
 
-    private func panelLabel(_ title: String, selected: Bool) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
-            .foregroundStyle(selected ? Color.onMoon : Color.primary)
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(selected ? Color.moon : Color.panel, in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle())
-            .accessibilityAddTraits(selected ? .isSelected : [])
+    @ViewBuilder private func panelContent(_ current: Panel) -> some View {
+        switch current {
+        case .sources:
+            ChoiceGrid(options: choices, selected: choices.first { $0.id == video.id },
+                       label: \.sourceName, message: refreshError) { choice in
+                panel = nil
+                switchTo(choice, at: engine.webPosition)
+            }
+            .refreshable { await refreshSources(reportErrors: true) }
+        case .episodes:
+            let numbers = Array(video.episodes.indices)
+            ChoiceGrid(options: backwards ? Array(numbers.reversed()) : numbers, selected: index,
+                       label: video.episodeName, message: refreshError) { number in
+                panel = nil
+                changeEpisode(number)
+            }
+            .refreshable { await refreshEpisodes() }
+        case .speed:
+            ChoiceGrid(options: PlaybackSpeed.options, selected: speed, label: PlaybackSpeed.label) { rate in
+                speed = rate
+                engine.speed = Float(rate)
+                panel = nil
+            }
+        case .more:
+            options
+        case .aspect:
+            ChoiceGrid(options: ["原始比例", "铺满屏幕", "16:9", "4:3"], selected: engine.aspect, label: { $0 }) {
+                engine.aspect = $0
+                panel = nil
+            }
+        case .timer:
+            ChoiceGrid(options: [0, 15, 30, 60, 90, -1], selected: timerSelection, label: timerLabel, select: setTimer)
+        case .audio, .subtitles:
+            let audio = current == .audio
+            let names = audio ? engine.audioNames : engine.subtitleNames
+            let tracks = (audio ? [] : [-1]) + Array(names.indices)
+            ChoiceGrid(options: tracks, selected: audio ? engine.audioIndex : engine.subtitleIndex,
+                       label: { $0 < 0 ? "关闭字幕" : names[$0] }) { track in
+                engine.select(audio ? .audio : .subtitle, index: track)
+                panel = nil
+            }
+        case .filtering:
+            ChoiceGrid(options: FilterMode.allCases, selected: mode, label: \.rawValue) { option in
+                panel = nil
+                guard mode != option else { return }
+                mode = option
+                switchTo(video, at: engine.duration > 0 ? engine.webPosition : resume)
+            }
+        case .skip:
+            EmptyView()
+        }
     }
 
     private func refreshSources(reportErrors: Bool = false) async {
@@ -435,12 +482,6 @@ struct PlayerScreen: View {
         Image(systemName: name).font(.title3.weight(.medium)).frame(width: 44, height: 44)
     }
 
-    private func clock(_ value: Double) -> String {
-        let s = Int(max(0, min(value, 3599999)))
-        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-            : String(format: "%02d:%02d", s / 60, s % 60)
-    }
-
     private func reveal(_ visible: Bool) {
         withAnimation(.easeOut(duration: 0.18)) { controls = visible }
         hideAt = Date().addingTimeInterval(3)
@@ -457,7 +498,7 @@ struct PlayerScreen: View {
         guard engine.duration > 0 else { return }
         engine.seek(engine.position + (x < 0.5 ? -10 : 10))
         save()
-        show((x < 0.5 ? "−10 秒   " : "+10 秒   ") + clock(engine.position))
+        show((x < 0.5 ? "−10 秒   " : "+10 秒   ") + playbackClock(engine.position))
     }
 
     private func pressing(_ down: Bool) {
@@ -479,7 +520,7 @@ struct PlayerScreen: View {
             if state == .began { origin = engine.position }
             let value = min(engine.duration, max(0, origin + Double(min(1, max(-1, delta))) * min(engine.duration, 180)))
             preview = value
-            show(clock(value) + " / " + clock(engine.duration))
+            show(playbackClock(value) + " / " + playbackClock(engine.duration))
             if state == .ended { commit() }
         case .brightness:
             if state == .began { origin = Double(UIScreen.main.brightness) }
@@ -508,8 +549,10 @@ struct PlayerScreen: View {
 
     private func tick(_ now: Date) {
         guard !closing else { return }
-        engine.tick()
-        UIApplication.shared.isIdleTimerDisabled = engine.playing
+        engine.tick(showProgress: controls && (panel == nil || panel == .more))
+        if UIApplication.shared.isIdleTimerDisabled != engine.playing {
+            UIApplication.shared.isIdleTimerDisabled = engine.playing
+        }
         if !hint.isEmpty && now >= clearAt { hint = "" }
         if engine.playing && controls && !engine.loading && preview == nil && panel == nil && now >= hideAt { reveal(false) }
         if engine.failure != nil { locked = false }
@@ -578,10 +621,9 @@ struct PlayerScreen: View {
                 video = next
 
             }
-            guard let account = api.account, video.episodes.indices.contains(index) else { throw AppError.expired }
-            let resolver = PlaybackURL(server: account.server, proxyToken: account.proxyToken)
-            let url = try resolver.resolve(video.episodes[index], source: video.source, proxyMode: video.proxyMode)
-            let plan = await PlaybackPlan.make(url: url, account: account, mode: mode)
+            guard let account = api.account else { throw AppError.expired }
+            let stream = try PlaybackURL(server: account.server).episode(video, at: index)
+            let plan = await PlaybackPlan.make(url: stream, account: account, mode: mode)
             guard id == revision, !Task.isCancelled else { return }
             let audio = AVAudioSession.sharedInstance()
             try audio.setCategory(.playback, mode: .moviePlayback)

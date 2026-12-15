@@ -1,10 +1,11 @@
 import SwiftUI
 
 extension Color {
-    static let moon = adaptive(0x1a9c55, 0x4ade80)
+    static let moon = adaptive(0x57df94, 0x4ade80)
+    static let moonText = adaptive(0x12804d, 0x4ade80)
     static let canvas = adaptive(0xf5f7f8, 0x0b1012)
     static let panel = adaptive(0xffffff, 0x171f22)
-    static let onMoon = adaptive(0xffffff, 0x082014)
+    static let onMoon = adaptive(0x083921, 0x082014)
     private static func adaptive(_ day: Int, _ night: Int) -> Color {
         Color(uiColor: UIColor { traits in
             let hex = traits.userInterfaceStyle == .dark ? night : day
@@ -44,7 +45,7 @@ struct MoonTVPlusApp: App {
             .environmentObject(api)
             .preferredColorScheme(theme.scheme)
             .symbolVariant(.none)
-            .tint(.moon)
+            .tint(.moonText)
         }
     }
 }
@@ -165,18 +166,15 @@ struct SettingsView: View {
                         LabeledContent("用户名", value: account.username)
                     }
                     Section {
-                        Picker("本机去广告", selection: $selectedMode) {
-                            ForEach(FilterMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented)
+                        SettingChoice(title: "过滤模式", selection: $selectedMode,
+                                      options: FilterMode.allCases, label: \.rawValue)
                     } header: {
                         Text("本机去广告")
                     } footer: {
                         Text("标准沿用原始播放列表。增强会识别疑似插播。深度还会读取部分分片核对时间戳，可能延长起播时间。误跳正片时可切回标准。")
                     }
                     Section("外观") {
-                        Picker("主题模式", selection: $theme) {
-                            ForEach(Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
+                        SettingChoice(title: "主题模式", selection: $theme, options: Theme.allCases, label: \.rawValue)
                     }
                     Section {
                         NavigationLink("豆瓣数据与图片") { DoubanSettingsView(settings: $douban) }
@@ -185,14 +183,10 @@ struct SettingsView: View {
                     }
                     Section("播放") {
                         Toggle("自动连播", isOn: $autoplay)
-                        Picker("默认倍速", selection: $speed) {
-                            ForEach([0.5,0.75,1,1.25,1.5,1.75,2,2.5,3], id: \.self) {
-                                Text(String(format: "%g×", $0)).tag($0)
-                            }
-                        }
-                        Picker("后台播放", selection: $background) {
-                            ForEach(BackgroundMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
+                        SettingChoice(title: "默认倍速", selection: $speed,
+                                      options: PlaybackSpeed.options, label: PlaybackSpeed.label)
+                        SettingChoice(title: "后台播放", selection: $background,
+                                      options: BackgroundMode.allCases, label: \.rawValue)
                         Stepper("测速超时  \(speedTimeout) 秒", value: $speedTimeout, in: 4...30)
                     }
                     CacheSettings()

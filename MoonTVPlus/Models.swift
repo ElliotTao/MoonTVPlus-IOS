@@ -16,6 +16,12 @@ extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
+func playbackClock(_ value: Double) -> String {
+    let s = Int(max(0, min(value, 3599999)))
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        : String(format: "%02d:%02d", s / 60, s % 60)
+}
+
 struct SearchResponse: Decodable {
     let results: [Video]
 }
@@ -31,7 +37,6 @@ struct Video: Decodable, Identifiable, Hashable {
     let remarks: String
     let episodes: [String]
     let episodeTitles: [String]
-    let proxyMode: Bool
     var douban = ""
     var directors = ""
     var actors = ""
@@ -49,13 +54,12 @@ struct Video: Decodable, Identifiable, Hashable {
         synopsis = ""
         episodes = []
         episodeTitles = []
-        proxyMode = false
     }
 
     var id: String { "\(source):\(videoID)" }
 
     enum CodingKeys: String, CodingKey {
-        case id, source, title, poster, year, desc, episodes, proxyMode
+        case id, source, title, poster, year, desc, episodes
         case douban_id, director, actor, vod_director, vod_actor
         case sourceName = "source_name"
         case remarks = "vod_remarks"
@@ -82,7 +86,6 @@ struct Video: Decodable, Identifiable, Hashable {
         remarks = text(.remarks)
         episodes = (try? fields.decode([String].self, forKey: .episodes)) ?? []
         episodeTitles = (try? fields.decode([String].self, forKey: .episodeTitles)) ?? []
-        proxyMode = (try? fields.decode(Bool.self, forKey: .proxyMode)) ?? false
     }
 
     func episodeName(_ index: Int) -> String {

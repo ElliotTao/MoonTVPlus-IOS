@@ -8,9 +8,16 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     @Published private(set) var surface: UIView?
     @Published private(set) var loading = true
     @Published private(set) var playing = false
-    @Published private(set) var position = 0.0
+    private(set) var position = 0.0
     @Published private(set) var duration = 0.0
-    @Published private(set) var buffered = 0.0
+    private(set) var buffered = 0.0
+    private(set) var audioIndex = -1
+    private(set) var subtitleIndex = -1
+    var droppedFrames: Int? {
+        if let info = player?.dynamicInfo { return Int(info.droppedVideoFrameCount) }
+        guard let events = avItem?.accessLog()?.events, !events.isEmpty else { return nil }
+        return events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }
+    }
     @Published private(set) var audioNames = [String]()
     @Published private(set) var subtitleNames = [String]()
     @Published private(set) var subtitleText = ""
@@ -64,6 +71,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         options.userAgent = PlaybackURL.userAgent
         options.avOptions[AVURLAssetHTTPUserAgentKey] = PlaybackURL.userAgent
         options.isAccurateSeek = true
+        options.preferredForwardBufferDuration = 6
         options.formatContextOptions["rw_timeout"] = 12_000_000
         options.formatContextOptions["protocol_whitelist"] = "http,https,tcp,tls,crypto,data,httpproxy"
         if let cookie = plan.cookie {
@@ -105,6 +113,8 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         if pipActive { player?.pipController?.stopPictureInPicture() }
         canPicture = false
         subtitle = nil
+        audioIndex = -1
+        subtitleIndex = -1
         audioNames = []
         subtitleNames = []
         subtitleText = ""
@@ -128,20 +138,30 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         loading = true
     }
 
-    func tick() {
+    func tick(showProgress: Bool = false) {
         guard let player, player.isReadyToPlay else { return }
-        if player.duration.isFinite, player.duration > 0 { duration = player.duration }
-        if player.playbackState != .seeking, player.currentPlaybackTime.isFinite {
-            position = max(0, player.currentPlaybackTime)
+        let length = player.duration
+        if length.isFinite, length > 0, length != duration { duration = length }
+        let time = player.currentPlaybackTime
+        let loaded = player.playableTime
+        let nextPosition = player.playbackState != .seeking && time.isFinite ? max(0, time) : position
+        let nextBuffered = loaded.isFinite ? max(0, loaded) : buffered
+        // Keep the clock accurate for history and remote controls without redrawing hidden controls.
+        if showProgress && (nextPosition != position || nextBuffered != buffered) {
+            objectWillChange.send()
         }
-        if player.playableTime.isFinite { buffered = max(0, player.playableTime) }
+        position = nextPosition
+        buffered = nextBuffered
         if let subtitle {
             let parts = subtitle.search(for: position)
-            subtitleText = parts.compactMap { $0.text?.string }.joined(separator: "\n")
-            subtitleImage = parts.compactMap { $0.image }.first
+            let text = parts.compactMap { $0.text?.string }.joined(separator: "\n")
+            let image = parts.compactMap { $0.image }.first
+            if text != subtitleText { subtitleText = text }
+            if image !== subtitleImage { subtitleImage = image }
         }
-        if pipActive && player.playbackState != .seeking { playing = player.isPlaying }
-        loading = playing && player.loadState != .playable
+        if pipActive && player.playbackState != .seeking && playing != player.isPlaying { playing = player.isPlaying }
+        let waiting = playing && player.loadState != .playable
+        if waiting != loading { loading = waiting }
         if !loading { timeout?.cancel() }
     }
 
@@ -168,6 +188,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         guard let player, player.isReadyToPlay, duration > 0, seconds.isFinite else { return }
         let target = max(0, min(seconds, duration - 0.1))
         ended = false
+        objectWillChange.send()
         position = target
         let id = UUID()
         seeking = id
@@ -217,6 +238,13 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     private func loadTracks() {
+        func current(_ type: AVMediaType) -> Int {
+            if let group = group(type), !group.options.isEmpty {
+                guard let option = avItem?.currentMediaSelection.selectedMediaOption(in: group) else { return -1 }
+                return group.options.firstIndex(of: option) ?? -1
+            }
+            return player?.tracks(mediaType: type).firstIndex(where: { $0.isEnabled }) ?? -1
+        }
         func names(_ type: AVMediaType) -> [String] {
             if let options = group(type)?.options, !options.isEmpty { return options.map(\.displayName) }
             return player?.tracks(mediaType: type).enumerated().map { index, track in
@@ -225,10 +253,13 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         }
         audioNames = names(.audio)
         subtitleNames = names(.subtitle)
+        audioIndex = current(.audio)
+        subtitleIndex = current(.subtitle)
         subtitle = player?.subtitleDataSouce?.infos.first { $0.isEnabled }
     }
 
     func select(_ type: AVMediaType, index: Int) {
+        if type == .audio { audioIndex = index } else { subtitleIndex = index }
         if let group = group(type), !group.options.isEmpty {
             avItem?.select(group.options.indices.contains(index) ? group.options[index] : nil, in: group)
             return

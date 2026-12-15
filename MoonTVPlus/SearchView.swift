@@ -52,6 +52,7 @@ struct SearchView: View {
     @State private var submitted: String
     @State private var result = [Video]()
     @State private var source = ""
+    @State private var showSources = false
     @State private var loading = false
     @State private var failure: String?
     @State private var request = UUID()
@@ -86,6 +87,16 @@ struct SearchView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Color.canvas, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .sheet(isPresented: $showSources) {
+            let names = Dictionary(uniqueKeysWithValues: sources.map { ($0.source, $0.sourceName) })
+            ChoicePanel(title: "视频源", close: { showSources = false }) {
+                ChoiceGrid(options: [""] + sources.map(\.source), selected: source,
+                           label: { names[$0] ?? "全部来源" }) { value in
+                    source = value
+                    showSources = false
+                }
+            }
+        }
         .onChange(of: keyword) { if $0.isEmpty { submitted = ""; request = UUID() } }
         .task(id: request) {
             if completedRequest != request { await search() }
@@ -130,12 +141,7 @@ struct SearchView: View {
                 HStack {
                     Text("\(films.count) 部影片").foregroundStyle(.secondary)
                     Spacer()
-                    Menu {
-                        Picker("视频源", selection: $source) {
-                            Text("全部来源").tag("")
-                            ForEach(sources) { item in Text(item.sourceName).tag(item.source) }
-                        }
-                    } label: {
+                    Button { editing = false; showSources = true } label: {
                         Label(sources.first { $0.source == source }?.sourceName ?? "全部来源", systemImage: "line.3.horizontal.decrease.circle")
                     }
                 }.font(.subheadline).padding(.vertical, 12)
@@ -168,6 +174,12 @@ struct SearchView: View {
 }
 
 struct BrowseView: View {
+    private struct FilterChoice: Identifiable {
+        let id: String
+        let title: String
+        let options: [String]
+    }
+    @State private var selection: FilterChoice?
     private struct Request: Equatable {
         let filter: BrowseFilter
         let routes: DoubanRoutes
@@ -176,8 +188,7 @@ struct BrowseView: View {
     @State private var filter: BrowseFilter
     @State private var displayedFilter: BrowseFilter?
     @State private var films = [Film]()
-    @State private var start = 0
-    @State private var more = false
+    @State private var nextStart: Int?
     @State private var error: String?
     @State private var revision = UUID()
     @State private var loading = false
@@ -192,6 +203,15 @@ struct BrowseView: View {
 
     var body: some View {
         ChannelList(active: active) { results }
+            .sheet(item: $selection) { choice in
+                ChoicePanel(title: choice.title, close: { selection = nil }) {
+                    ChoiceGrid(options: ["全部"] + choice.options, selected: filter.values[choice.id] ?? "全部",
+                               label: { $0 }) { value in
+                        filter.values[choice.id] = value == "全部" ? nil : value
+                        selection = nil
+                    }
+                }
+            }
             .refreshable { await load(reset: true, keepResults: true) }
             .task(id: Request(filter: filter, routes: api.douban.data)) {
                 await load(reset: true, keepResults: displayedFilter == filter)
@@ -223,9 +243,13 @@ struct BrowseView: View {
             } else if filter.section > 0 { filters }
             FilmGrid(films: films)
             if let error {
-                RetryView(message: error) { Task { await load(reset: true, keepResults: true) } }.frame(maxWidth: .infinity)
-            } else if more {
-                ProgressView().frame(maxWidth: .infinity).id(start).task { await load(reset: false) }
+                RetryView(message: error) { Task { await load(reset: nextStart == nil, keepResults: true) } }
+                    .frame(maxWidth: .infinity)
+            } else if let nextStart {
+                ProgressView().frame(maxWidth: .infinity)
+                    .task(id: active) {
+                        if active { await load(reset: false) }
+                    }.id(nextStart)
             } else if loading { ProgressView().frame(maxWidth: .infinity) }
             else if films.isEmpty { Text("暂无影片").foregroundStyle(.secondary) }
         }
@@ -236,11 +260,8 @@ struct BrowseView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 ForEach(filter.filters, id: \.0) { key, title, options in
-                    Menu {
-                        Button("全部") { filter.values[key] = nil }
-                        ForEach(options, id: \.self) { option in
-                            Button(option) { filter.values[key] = option }
-                        }
+                    Button {
+                        selection = FilterChoice(id: key, title: title, options: options)
                     } label: {
                         HStack(spacing: 4) {
                             Text(filter.values[key] ?? title)
@@ -255,24 +276,23 @@ struct BrowseView: View {
     private func load(reset: Bool, keepResults: Bool = false) async {
         if reset {
             revision = UUID()
-            start = 0
-            more = false
+            nextStart = nil
             if !keepResults || films.isEmpty { films = api.cachedHotPage(filter) }
             displayedFilter = filter
-        } else if loading || !more { return }
+        } else if loading || nextStart == nil || displayedFilter != filter { return }
+        let start = nextStart ?? 0
         let id = revision
         loading = true
         error = nil
         defer { if revision == id { loading = false } }
         do {
-            let next = try await api.browse(filter, start: start)
-            guard !Task.isCancelled, revision == id else { return }
+            let page = try await api.browsePage(filter, start: start)
+            guard !Task.isCancelled, revision == id, displayedFilter == filter else { return }
             if reset { films = [] }
             var seen = Set(films.map(\.id))
-            let fresh = next.filter { seen.insert($0.id).inserted }
+            let fresh = page.films.filter { seen.insert($0.id).inserted }
             films += fresh
-            more = !filter.calendar && !fresh.isEmpty && next.count >= 25
-            start += 25
+            nextStart = page.nextStart(after: start, added: fresh.count)
         } catch { if !Task.isCancelled && revision == id { self.error = error.localizedDescription } }
     }
 }

@@ -9,7 +9,7 @@ private final class MockSite: URLProtocol {
     override func startLoading() {
         let url = request.url!
         let auth = request.value(forHTTPHeaderField: "Authorization")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "MoonTVPlus APP/1.0 (iOS)")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), PlaybackURL.userAgent)
         var status = 200
         let body: String
         switch url.path {
@@ -51,7 +51,9 @@ private final class MockSite: URLProtocol {
             let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             XCTAssertEqual(fields?.first { $0.name == "source" }?.value, "s")
             XCTAssertEqual(fields?.first { $0.name == "id" }?.value, "7")
-            body = #"{"id":"7","title":"Film","source":"s","episodes":["/api/proxy-m3u8?url=https%3A%2F%2Fcdn.example%2Fa.m3u8"],"episodes_titles":["首集"]}"#
+            let agent = request.value(forHTTPHeaderField: "User-Agent")?.lowercased() ?? ""
+            XCTAssertFalse(agent.isEmpty || agent.contains("moontvplus app") || agent.contains("oriontv"))
+            body = #"{"id":"7","title":"Film","source":"s","proxyMode":true,"episodes":["https://cdn.example/a.m3u8?sig=a%2Bb&v=1","https://cdn.example/b.m3u8"],"episodes_titles":["首集","次集"]}"#
         default:
             status = 401
             body = "Unauthorized"
@@ -73,7 +75,7 @@ final class MoonAPITests: XCTestCase {
     @MainActor
     func testDoubanServerFailureFallsBackToCDNAndCachesPosters() async throws {
         let account = Account(server: URL(string: "https://tv.example.org")!,
-                              username: UUID().uuidString, token: "catalog", proxyToken: "")
+                              username: UUID().uuidString, token: "catalog")
         var settings = DoubanSettings()
         settings.data.primary.kind = .server
         settings.data.backup.kind = .tencent
@@ -97,7 +99,7 @@ final class MoonAPITests: XCTestCase {
     @MainActor
     func testEmptyHotPageIsNotASuccessfulRefresh() async throws {
         let account = Account(server: URL(string: "https://tv.example.org")!,
-                              username: "guest", token: "catalog", proxyToken: "")
+                              username: "guest", token: "catalog")
         var settings = DoubanSettings()
         settings.data.backup.kind = .off
         let api = MoonAPI(account: account, configuration: config, douban: settings) { _ in }
@@ -151,7 +153,6 @@ final class MoonAPITests: XCTestCase {
         let api = MoonAPI(account: nil, configuration: config) { saved = $0 }
         try await api.login(address: "https://tv.example.org", username: "guest", password: "example")
         XCTAssertEqual(saved?.token, "old")
-        try api.updateProxyToken("filter")
         let results = try await api.search("A+B")
         XCTAssertEqual(saved?.token, "new")
         let movie = try XCTUnwrap(results.first)
@@ -159,16 +160,16 @@ final class MoonAPITests: XCTestCase {
         let detail = try await api.detail(movie)
         XCTAssertEqual(detail.episodeName(0), "首集")
         let account = try XCTUnwrap(saved)
-        let resolver = PlaybackURL(server: account.server, proxyToken: account.proxyToken)
-        let url = try resolver.resolve(detail.episodes[0], source: detail.source, proxyMode: false)
-        XCTAssertEqual(url.host, "tv.example.org")
-        XCTAssertTrue(url.absoluteString.hasSuffix("&source=s&token=filter"))
+        let resolver = PlaybackURL(server: account.server)
+        XCTAssertEqual(try resolver.episode(detail, at: 0).absoluteString, "https://cdn.example/a.m3u8?sig=a%2Bb&v=1")
+        XCTAssertEqual(try resolver.episode(detail, at: 1).absoluteString, "https://cdn.example/b.m3u8")
+        XCTAssertThrowsError(try resolver.episode(detail, at: 2))
     }
 
     @MainActor
     func testSourceRefreshReplacesCachedChoicesAndKeepsCurrentSource() async throws {
         let account = Account(server: URL(string: "https://tv.example.org")!,
-                              username: "guest", token: "sources", proxyToken: "")
+                              username: "guest", token: "sources")
         let api = MoonAPI(account: account, configuration: config) { _ in }
         let json = """
         [{"title":"Film","source":"playing","id":"1","year":"2025"},
@@ -185,7 +186,7 @@ final class MoonAPITests: XCTestCase {
     @MainActor
     func testRejectedRefreshClearsAccount() async throws {
         var saved: Account? = Account(server: URL(string: "https://tv.example.org")!,
-                                      username: "guest", token: "expired", proxyToken: "")
+                                      username: "guest", token: "expired")
         let api = MoonAPI(account: saved, configuration: config) { saved = $0 }
         do {
             _ = try await api.search("test")

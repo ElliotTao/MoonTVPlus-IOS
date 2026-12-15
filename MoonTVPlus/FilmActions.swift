@@ -7,6 +7,7 @@ enum Page: Hashable {
 struct CoverAction {
     let film: Film
     let compactOnly: Bool
+    let origin: UUID
 }
 
 struct PlaybackRequest: Identifiable {
@@ -70,6 +71,9 @@ final class Router: ObservableObject {
 struct CoverLink<Content: View>: View {
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var library: Library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var pressing = false
+    @State private var origin = UUID()
     let film: Film
     var resume = false
     var compactOnly = false
@@ -87,7 +91,7 @@ struct CoverLink<Content: View>: View {
     private func actions() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) {
-            router.action = CoverAction(film: film, compactOnly: compactOnly)
+            router.action = CoverAction(film: film, compactOnly: compactOnly, origin: origin)
         }
     }
 
@@ -100,11 +104,22 @@ struct CoverLink<Content: View>: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { openCover() }
         if allowsLongPress {
+            let highlighted = pressing || router.action?.origin == origin
             // Let the enclosing scroll view handle pans that start on the cover.
             cover.simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.5, maximumDistance: 8)
+                    .updating($pressing) { down, state, _ in state = down }
                     .onEnded { _ in actions() }
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.moon, lineWidth: 2)
+                    .background(Color.moon.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                    .opacity(highlighted ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .scaleEffect(highlighted && !reduceMotion ? 0.96 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: highlighted)
             .accessibilityAction(named: "更多操作") { actions() }
         } else {
             cover
@@ -156,14 +171,14 @@ struct ActionPanel: View {
     var body: some View {
         GeometryReader { box in
             let height = box.size.height
-            let safe = box.safeAreaInsets.bottom
-            let compact = min(height * 0.75, max(height / 3, (record == nil ? 154 : 198) + safe + (item.compactOnly ? 0 : 36)))
+            let arrow: CGFloat = item.compactOnly ? 0 : 24
+            let compact = min(height * 0.75, (record == nil ? 154 : 198) + arrow)
             ZStack(alignment: .bottom) {
                 Color.black.opacity(0.38).ignoresSafeArea().onTapGesture { router.close() }
                 VStack(spacing: 0) {
                     ScrollView {
                         VStack(spacing: 18) {
-                            header(width: box.size.width, compact: compact - safe)
+                            header(width: box.size.width, compact: compact - arrow)
                             if expanded {
                                 Divider()
                                 if let credits {
@@ -172,7 +187,8 @@ struct ActionPanel: View {
                                 } else { ProgressView() }
                             }
                         }
-                        .padding(.horizontal, 20).padding(.vertical, 16)
+                        .padding(.horizontal, 20).padding(.top, 14)
+                        .padding(.bottom, expanded || item.compactOnly ? 14 : 4)
                         .background(GeometryReader { geo in
                             Color.clear.preference(key: ScrollOffsetKey.self, value: geo.frame(in: .named("panel")).minY)
                         })
@@ -181,15 +197,17 @@ struct ActionPanel: View {
                     .onPreferenceChange(ScrollOffsetKey.self) { offset = $0 }
                     if !expanded && !item.compactOnly {
                         Button { resize(true) } label: {
-                            Image(systemName: "chevron.down").foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 36).contentShape(Rectangle())
+                            Image(systemName: "chevron.down").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: arrow).contentShape(Rectangle())
                         }.accessibilityLabel("展开影片资料")
                     }
                 }
-                .padding(.bottom, safe)
                 .frame(maxWidth: 620)
                 .frame(height: expanded ? height * 0.75 : compact)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .background {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(.regularMaterial).ignoresSafeArea(edges: .bottom)
+                }
                 .contentShape(Rectangle())
                 .simultaneousGesture(drag)
                 .transition(.move(edge: .bottom))
@@ -216,7 +234,7 @@ struct ActionPanel: View {
         let current = record?.entry.index ?? 1
         let suffix = count > 0 ? "\(current)/\(count)" : ""
         return HStack(alignment: .center, spacing: 18) {
-            Poster(film: film).frame(width: min(130, min(width * 0.29, max(76, (compact - (item.compactOnly ? 34 : 70)) / 1.5))))
+            Poster(film: film).frame(width: min(130, min(width * 0.29, max(76, (compact - 30) / 1.5))))
             VStack(alignment: .leading, spacing: 0) {
                 Text(film.title).font(.system(size: 18, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
