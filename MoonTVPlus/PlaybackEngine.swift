@@ -3,6 +3,27 @@ import AVFoundation
 import AVKit
 import SwiftUI
 
+enum VideoAspect: String, CaseIterable {
+    case original = "原始比例", fill = "铺满屏幕", wide = "16:9", classic = "4:3"
+
+    var next: Self {
+        switch self {
+        case .original: return .fill
+        case .fill: return .wide
+        case .wide: return .classic
+        case .classic: return .original
+        }
+    }
+
+    var ratio: CGFloat? {
+        switch self {
+        case .wide: return 16.0 / 9
+        case .classic: return 4.0 / 3
+        default: return nil
+        }
+    }
+}
+
 @MainActor
 final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVPictureInPictureControllerDelegate {
     @Published private(set) var surface: UIView?
@@ -13,27 +34,27 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     private(set) var buffered = 0.0
     private(set) var audioIndex = -1
     private(set) var subtitleIndex = -1
-    var droppedFrames: Int? {
-        if let info = player?.dynamicInfo { return Int(info.droppedVideoFrameCount) }
-        guard let events = avItem?.accessLog()?.events, !events.isEmpty else { return nil }
-        return events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }
-    }
     @Published private(set) var audioNames = [String]()
     @Published private(set) var subtitleNames = [String]()
     @Published private(set) var subtitleText = ""
     @Published private(set) var subtitleImage: UIImage?
     @Published private(set) var canPicture = false
     @Published var failure: String?
-    @Published var aspect = "原始比例" { didSet { player?.contentMode = contentMode } }
+    @Published var aspect = VideoAspect.original { didSet { player?.contentMode = contentMode } }
     private var contentMode: UIView.ContentMode {
         switch aspect {
-        case "原始比例": return .scaleAspectFit
-        case "铺满屏幕": return .scaleAspectFill
+        case .original: return .scaleAspectFit
+        case .fill: return .scaleAspectFill
         default: return .scaleToFill
         }
     }
-    var autoPicture = true
-    var compatible = false
+    var autoPicture = true {
+        didSet { if oldValue != autoPicture { configurePicture() } }
+    }
+    private weak var configuredPicture: AVPictureInPictureController?
+    var castURL: URL? {
+        plan?.castURL
+    }
     var pipActive: Bool { player?.pipController?.isPictureInPictureActive == true }
     private var avItem: AVPlayerItem? { (surface as? KSAVPlayerView)?.player.currentItem }
     private var subtitle: (any SubtitleInfo)?
@@ -46,6 +67,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     private var player: (any MediaPlayerProtocol)?
     private var plan: PlaybackPlan?
+    private var attempts = [PlaybackPlan.Attempt]()
     private var timeout: Task<Void, Never>?
     private var seeking = UUID()
     private var resumeAt = 0.0
@@ -56,16 +78,27 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         self.plan = plan
         resumeAt = start
         playing = true
-        launch(native: compatible || plan.cookie != nil, filtered: plan.filtered != nil)
+        attempts = plan.attempts(autoPicture: autoPicture && AVPictureInPictureController.isPictureInPictureSupported())
+        launchNext()
     }
 
-    private func launch(native: Bool, filtered: Bool) {
+    private func launchNext() {
         guard let plan else { return }
+        guard !attempts.isEmpty else {
+            stop()
+            loading = false
+            failure = "播放失败，请重试或切换视频源。"
+            return
+        }
+        let attempt = attempts.removeFirst()
         releasePlayer()
-        self.filtered = filtered
+        filtered = attempt.filtered
+        position = 0
+        duration = 0
         loading = true
         ended = false
         let options = KSOptions()
+        options.canStartPictureInPictureAutomaticallyFromInline = autoPicture
         KSOptions.logLevel = .panic
         // KSPlayer's userAgent applies only to FFmpeg. AVFoundation reads avOptions.
         options.userAgent = PlaybackURL.userAgent
@@ -79,13 +112,14 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         }
         let url = filtered ? plan.filtered ?? plan.original : plan.original
         let engine: any MediaPlayerProtocol
-        if native { engine = KSAVPlayer(url: url, options: options) }
+        if attempt.native { engine = KSAVPlayer(url: url, options: options) }
         else { engine = KSMEPlayer(url: url, options: options) }
         player = engine
         surface = engine.view
         engine.contentMode = contentMode
         engine.delegate = self
-        (surface as? KSAVPlayerView)?.player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        (surface as? KSAVPlayerView)?.player.audiovisualBackgroundPlaybackPolicy = autoPicture ? .automatic : .continuesIfPossible
+        configurePicture()
         engine.prepareToPlay()
         timeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
@@ -94,23 +128,18 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     private func recover() {
-        guard let player, let plan else { return }
+        guard player != nil, plan != nil else { return }
         if position > 0 { resumeAt = webPosition }
-        if player is KSMEPlayer {
-            launch(native: true, filtered: filtered)
-        } else if filtered {
-            launch(native: compatible || plan.cookie != nil, filtered: false)
-        } else {
-            stop()
-            loading = false
-            failure = "播放失败，请重试或切换视频源。"
-        }
+        launchNext()
     }
 
     private func releasePlayer() {
         seeking = UUID()
         timeout?.cancel()
         if pipActive { player?.pipController?.stopPictureInPicture() }
+        configuredPicture?.delegate = nil
+        configuredPicture?.canStartPictureInPictureAutomaticallyFromInline = false
+        configuredPicture = nil
         canPicture = false
         subtitle = nil
         audioIndex = -1
@@ -130,6 +159,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         releasePlayer()
         boosting = false
         plan = nil
+        attempts.removeAll()
         playing = false
         position = 0
         duration = 0
@@ -140,6 +170,12 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     func tick(showProgress: Bool = false) {
         guard let player, player.isReadyToPlay else { return }
+        // KSPlayer replaces the controller when a stream changes display format.
+        if player.pipController !== configuredPicture { configurePicture() }
+        if let pip = configuredPicture {
+            let available = pip.isPictureInPicturePossible || pip.isPictureInPictureActive
+            if canPicture != available { canPicture = available }
+        }
         let length = player.duration
         if length.isFinite, length > 0, length != duration { duration = length }
         let time = player.currentPlaybackTime
@@ -159,7 +195,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
             if text != subtitleText { subtitleText = text }
             if image !== subtitleImage { subtitleImage = image }
         }
-        if pipActive && player.playbackState != .seeking && playing != player.isPlaying { playing = player.isPlaying }
+        if pipActive { syncPicturePlayback() }
         let waiting = playing && player.loadState != .playable
         if waiting != loading { loading = waiting }
         if !loading { timeout?.cancel() }
@@ -184,6 +220,10 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         player?.pause()
     }
 
+    func seekFromOriginal(_ seconds: Double) {
+        seek(filtered ? plan?.localTime(seconds) ?? seconds : seconds)
+    }
+
     func seek(_ seconds: Double) {
         guard let player, player.isReadyToPlay, duration > 0, seconds.isFinite else { return }
         let target = max(0, min(seconds, duration - 0.1))
@@ -205,7 +245,6 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         player.playbackRate = effectiveSpeed
         player.playbackVolume = volume
         tick()
-        configurePicture()
         loadTracks()
         let start = filtered ? plan?.localTime(resumeAt) ?? resumeAt : resumeAt
         if start > 0, duration > start {
@@ -221,11 +260,34 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     func configurePicture() {
-        if AVPictureInPictureController.isPictureInPictureSupported(), let pip = player?.pipController {
-            pip.delegate = self
-            pip.canStartPictureInPictureAutomaticallyFromInline = autoPicture
-            canPicture = true
+        guard AVPictureInPictureController.isPictureInPictureSupported(), let pip = player?.pipController else {
+            configuredPicture = nil
+            if canPicture { canPicture = false }
+            return
         }
+        configuredPicture = pip
+        pip.delegate = self
+        pip.canStartPictureInPictureAutomaticallyFromInline = autoPicture
+        if player is KSMEPlayer { pip.invalidatePlaybackState() }
+        canPicture = pip.isPictureInPicturePossible || pip.isPictureInPictureActive
+    }
+
+    private func syncPicturePlayback() {
+        guard let player, !ended, player.playbackState != .seeking else { return }
+        // The system PiP controls can pause AVPlayer without updating KSPlayer's playbackState.
+        if let native = (surface as? KSAVPlayerView)?.player {
+            guard native.timeControlStatus != .waitingToPlayAtSpecifiedRate else { return }
+            let active = native.timeControlStatus == .playing
+            if active != playing { playing = active }
+        } else if playing != player.isPlaying {
+            playing = player.isPlaying
+        }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        guard controller === configuredPicture else { return }
+        syncPicturePlayback()
+        if !playing, player?.playbackState == .playing { player?.pause() }
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,

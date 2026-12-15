@@ -163,6 +163,7 @@ struct Poster: View {
         Color.panel.aspectRatio(2 / 3, contentMode: .fit)
             .overlay { Artwork(path: film.poster) }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay { CoverBorder() }
     }
 }
 

@@ -63,6 +63,27 @@ final class PlaybackURLTests: XCTestCase {
         let plan = PlaybackPlan(url: url, account: account)
         XCTAssertEqual(plan.cookie?.path, "/api/openlist/play")
         XCTAssertFalse(plan.mayBePlaylist)
+        XCTAssertEqual(plan.attempts(autoPicture: true), [.init(native: true, filtered: false)])
+        XCTAssertEqual(plan.attempts(autoPicture: false), [.init(native: true, filtered: false)])
+    }
+
+    func testAutomaticPictureTriesBothPlayersBeforeRemovingFiltering() throws {
+        let playlist = try resolver.resolve("https://cdn.example/show.m3u8")
+        var plan = PlaybackPlan(url: playlist, account: account)
+        plan.filtered = try XCTUnwrap(URL(string: "http://127.0.0.1:1234/show.m3u8"))
+        plan.cuts = [10..<12, 21..<25]
+        XCTAssertEqual(plan.attempts(autoPicture: true), [
+            .init(native: true, filtered: true), .init(native: false, filtered: true),
+            .init(native: true, filtered: false), .init(native: false, filtered: false)
+        ])
+        XCTAssertEqual(plan.attempts(autoPicture: false).map(\.native), [false, true, false, true])
+        let position = plan.serverTime(30)
+        XCTAssertEqual(position, 36)
+        XCTAssertEqual(plan.localTime(position), 30)
+        let mp4 = PlaybackPlan(url: try resolver.resolve("https://cdn.example/movie.mp4"), account: account)
+        XCTAssertEqual(mp4.attempts(autoPicture: true).map(\.native), [true, false])
+        let mkv = PlaybackPlan(url: try resolver.resolve("https://cdn.example/movie.mkv"), account: account)
+        XCTAssertEqual(mkv.attempts(autoPicture: true).map(\.native), [false, true])
     }
 
     func testExistingKeychainAccountStillDecodes() throws {

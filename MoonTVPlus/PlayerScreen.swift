@@ -13,8 +13,10 @@ struct PlayerScreen: View {
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("speed") private var speed = 1.0
     @AppStorage("background") private var background = BackgroundMode.picture
+    @AppStorage("landscapeDirection") private var landscapeDirection = LandscapeDirection.left
     @StateObject private var engine = PlaybackEngine()
     @StateObject private var remote = PlaybackRemote()
+    @StateObject private var cast = CastSession()
     @State private var video: Video
     @State private var index: Int
     @State private var target: Video
@@ -28,6 +30,7 @@ struct PlayerScreen: View {
     @State private var hint = ""
     @State private var clearAt = Date.distantPast
     @State private var preview: Double?
+    @GestureState private var scrubTime: Double? = nil
     @State private var origin = 0.0
     @State private var brightness: CGFloat?
     @State private var wasPortrait: Bool?
@@ -46,13 +49,13 @@ struct PlayerScreen: View {
     private let timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     enum Panel: String, Identifiable {
         case sources = "换源", episodes = "选集", skip = "片头片尾"
-        case speed = "播放倍速", more = "更多设置", aspect = "画面比例", timer = "定时关闭"
+        case speed = "播放倍速", more = "更多设置", cast = "投屏", timer = "定时关闭"
         case audio = "音轨", subtitles = "字幕", filtering = "本机去广告"
         var id: String { rawValue }
 
         var hasParent: Bool {
             switch self {
-            case .aspect, .timer, .audio, .subtitles, .filtering: return true
+            case .timer, .audio, .subtitles, .filtering: return true
             default: return false
             }
         }
@@ -60,6 +63,11 @@ struct PlayerScreen: View {
         func drawerWidth(in size: CGSize) -> CGFloat? {
             guard self != .skip, size.width > size.height else { return nil }
             return size.width * 0.4
+        }
+
+        // Landscape iPhones report symmetric insets even when the cutout is on the left.
+        static func contentInset(trailing: CGFloat, orientation: UIInterfaceOrientation) -> CGFloat {
+            orientation == .landscapeLeft ? max(0, trailing - 12) : 0
         }
     }
 
@@ -76,12 +84,14 @@ struct PlayerScreen: View {
             .preferredColorScheme(theme.scheme)
             .statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
             .task(id: revision) { await play() }
+            .task(id: cast.device?.id) { await cast.observePosition() }
             .task {
                 if choices.count <= 1 { await refreshSources() }
             }
             .onReceive(timer, perform: tick)
             .onChange(of: phase) { value in
-                if value != .active { engine.boosting = false }
+                if value != .active && engine.boosting { engine.boosting = false }
+                if value == .inactive { engine.configurePicture() }
                 if value == .background {
                     save()
                     if background == .pause && !engine.pipActive { engine.pause(); reveal(true) }
@@ -95,7 +105,7 @@ struct PlayerScreen: View {
                     save()
                 } else {
                     let raw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                    if interrupted && AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume) && !engine.playing {
+                    if interrupted && cast.device == nil && AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume) && !engine.playing {
                         try? AVAudioSession.sharedInstance().setActive(true)
                         engine.toggle()
                     }
@@ -105,12 +115,13 @@ struct PlayerScreen: View {
             .onAppear {
                 brightness = UIScreen.main.brightness
                 wasPortrait = scene?.interfaceOrientation.isPortrait
-                remote.start(engine: engine, move: { changeEpisode(index + $0) }, save: save)
+                startRemote()
                 reveal(true)
             }
             .onDisappear {
-                save()
+                if !closing { save() }
                 remote.stop()
+                cast.disconnect(stop: true)
                 engine.stop()
                 UIApplication.shared.isIdleTimerDisabled = false
                 if let brightness { UIScreen.main.brightness = brightness }
@@ -122,6 +133,28 @@ struct PlayerScreen: View {
             .onChange(of: panel) { value in
                 if value == nil { refreshError = nil; reveal(true) }
             }
+            .onChange(of: cast.notice) { notice in
+                if let notice, panel != .cast, !closing { show(notice) }
+            }
+            .onChange(of: cast.device?.id) { device in
+                guard !closing else { return }
+                engine.autoPicture = background == .picture && device == nil
+                if device != nil {
+                    locked = false
+                    save()
+                    remote.stop()
+                    interrupted = false
+                } else {
+                    if panel == .cast { panel = nil }
+                    save()
+                    startRemote()
+                }
+                reveal(true)
+            }
+    }
+
+    private func startRemote() {
+        remote.start(engine: engine, move: { changeEpisode(index + $0) }, save: save)
     }
 
     private var playerWithPanels: some View {
@@ -147,9 +180,11 @@ struct PlayerScreen: View {
                                 .onTapGesture { self.panel = nil }
                                 .accessibilityHidden(true)
                                 .transition(.opacity)
-                            panelView(panel)
-                                .padding(.trailing, safe.trailing)
-                                .padding(.top, safe.top).padding(.bottom, safe.bottom)
+                            panelView(panel, contentInset: Panel.contentInset(
+                                trailing: safe.trailing, orientation: scene?.interfaceOrientation ?? .unknown
+                            ))
+                                .padding(.top, safe.top)
+                                .padding(.bottom, min(12, safe.bottom))
                                 .frame(width: width)
                                 .background(Color.canvas)
                                 .accessibilityAction(.escape) { self.panel = nil }
@@ -158,7 +193,7 @@ struct PlayerScreen: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(.container)
                     .allowsHitTesting(width != nil)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: width != nil)
                 }
@@ -176,32 +211,47 @@ struct PlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             surface.ignoresSafeArea()
-            if locked {
+            if let device = cast.device {
+                Color.black.opacity(0.75).ignoresSafeArea()
+                Button { panel = .cast } label: {
+                    VStack(spacing: 12) {
+                        Image(systemName: "airplayvideo").font(.largeTitle).foregroundStyle(Color.moon)
+                        Text("已投屏至 \(device.name)").font(.headline).lineLimit(1)
+                        Text("点击控制播放").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            } else if locked {
                 Color.clear.contentShape(Rectangle()).onTapGesture { unlockVisible.toggle() }
             } else {
-                PlaybackGestures(pinch: { engine.aspect = $0 ? "铺满屏幕" : "原始比例" },
+                PlaybackGestures(pinch: { engine.aspect = $0 ? .fill : .original },
                                  tap: { reveal(!controls) }, doubleTap: doubleTap, hold: pressing, drag: drag)
                     .padding(.top, controls || engine.failure != nil ? 58 : 0)
-                    .padding(.bottom, controls ? 104 : 0)
+                    .padding(.bottom, controls ? 110 : 0)
             }
-            if engine.loading && hint.isEmpty && engine.failure == nil {
+            if cast.device == nil && engine.loading && hint.isEmpty && engine.failure == nil {
                 ProgressView().controlSize(.large).allowsHitTesting(false)
             }
             if !locked && (controls || engine.failure != nil) {
                 VStack(spacing: 0) {
                     top
                     Spacer()
-                    if let message = engine.failure {
-                        RetryView(message: message) { switchTo(target, at: resume) }
-                        HStack(spacing: 30) {
-                            Button("换源") { panel = .sources }
-                            Button(engine.compatible ? "默认播放" : "兼容播放") { changeMode() }
+                    if cast.device != nil {
+                        HStack(spacing: 32) {
+                            Button { cast.control() } label: { icon(cast.paused ? "play.fill" : "pause.fill") }
+                                .accessibilityLabel(cast.paused ? "继续投屏" : "暂停投屏")
+                            Button { cast.control(stop: true) } label: { icon("stop.fill") }
+                                .accessibilityLabel("结束投屏")
                         }
+                        .disabled(cast.busy)
+                        .padding(.bottom, 10)
+                    } else if let message = engine.failure {
+                        RetryView(message: message) { switchTo(target, at: resume) }
+                        Button { panel = .sources } label: { Label("换源", systemImage: "arrow.triangle.2.circlepath") }
                         Spacer()
                     } else { bottom }
                 }.zIndex(1)
             }
-            if (locked && unlockVisible) || (!locked && controls && engine.failure == nil) {
+            if cast.device == nil && ((locked && unlockVisible) || (!locked && controls && engine.failure == nil)) {
                 HStack {
                     Button {
                         locked.toggle()
@@ -221,7 +271,7 @@ struct PlayerScreen: View {
     }
 
     private var surface: some View {
-        let ratio: CGFloat? = engine.aspect == "16:9" ? 16.0/9 : engine.aspect == "4:3" ? 4.0/3 : nil
+        let ratio = engine.aspect.ratio
         return ZStack(alignment: .bottom) {
             if let ratio { VideoSurface(surface: engine.surface).aspectRatio(ratio, contentMode: .fit) }
             else { VideoSurface(surface: engine.surface) }
@@ -240,8 +290,14 @@ struct PlayerScreen: View {
     }
 
     private var top: some View {
-        HStack(spacing: 6) {
-            Button { closing = true; save(); engine.pause(); dismiss() } label: {
+        HStack(spacing: 2) {
+            Button {
+                closing = true
+                save()
+                cast.disconnect(stop: true)
+                engine.pause()
+                dismiss()
+            } label: {
                 Image(systemName: "chevron.left").font(.title2).frame(width: 52, height: 52).contentShape(Rectangle())
             }.accessibilityLabel("返回")
             VStack(alignment: .leading, spacing: 3) {
@@ -256,10 +312,15 @@ struct PlayerScreen: View {
                     .accessibilityLabel("系统时间")
                     .accessibilityValue(Text(context.date, style: .time))
             }
-            if engine.canPicture {
-                Button { engine.togglePicture() } label: { icon("pip.enter") }.accessibilityLabel("画中画")
+            Button { panel = .cast } label: {
+                icon("airplayvideo").foregroundStyle(cast.device == nil ? Color.white : Color.moon)
+            }.accessibilityLabel("DLNA 投屏")
+            if cast.device == nil {
+                if engine.canPicture {
+                    Button { engine.togglePicture() } label: { icon("pip.enter") }.accessibilityLabel("画中画")
+                }
+                Button { panel = .more } label: { icon("ellipsis.circle") }.accessibilityLabel("更多")
             }
-            Button { panel = .more } label: { icon("ellipsis.circle") }.accessibilityLabel("更多")
         }
         .padding(.horizontal, 8).padding(.bottom, 12)
         .background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom)
@@ -271,7 +332,6 @@ struct PlayerScreen: View {
             VStack(spacing: 0) {
                 Toggle("自动连播", isOn: $autoplay).tint(.moon).frame(minHeight: 48)
                 option(.skip)
-                option(.aspect, value: engine.aspect)
                 option(.timer, value: timerLabel(timerSelection))
                 if engine.audioNames.count > 1 {
                     option(.audio, value: trackLabel(.audio))
@@ -280,22 +340,10 @@ struct PlayerScreen: View {
                     option(.subtitles, value: trackLabel(.subtitle))
                 }
                 option(.filtering, value: mode.rawValue)
-                Divider()
-                Button(engine.compatible ? "切换默认播放" : "切换兼容播放") {
-                    panel = nil
-                    changeMode()
-                }
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(Color.moonText)
             }
             .padding(.horizontal, 16)
             .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 12)
-            HStack {
-                Text(String(format: "已缓冲 %.1f 秒", max(0, engine.buffered - engine.position)))
-                if let dropped = engine.droppedFrames { Text("累计丢帧 \(dropped)") }
-            }
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.vertical, 12)
         }
     }
 
@@ -341,43 +389,95 @@ struct PlayerScreen: View {
     private var bottom: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(playbackClock(preview ?? engine.position))
-                ZStack {
-                    ProgressView(value: min(1, engine.buffered / max(1, engine.duration))).tint(.white.opacity(0.45))
-                    Slider(value: Binding(get: { min(preview ?? engine.position, max(1, engine.duration)) },
-                                          set: { preview = $0 }), in: 0...max(1, engine.duration)) { editing in
-                        if !editing { commit() }
-                    }.disabled(engine.duration <= 0).accessibilityLabel("播放进度")
-                }
+                Text(playbackClock(scrubTime ?? preview ?? engine.position))
+                progressBar
                 Text(playbackClock(engine.duration))
             }.font(.caption.monospacedDigit())
             HStack(spacing: 0) {
-                Button { changeEpisode(index - 1) } label: { icon("backward.end") }
-                    .disabled(index == 0).opacity(index == 0 ? 0.35 : 1).accessibilityLabel("上一集")
                 Button { toggle() } label: { icon(engine.playing ? "pause" : "play") }
                     .accessibilityLabel(engine.playing ? "暂停" : "播放")
                 Button { changeEpisode(index + 1) } label: { icon("forward.end") }
                     .disabled(index + 1 >= video.episodes.count).opacity(index + 1 < video.episodes.count ? 1 : 0.35).accessibilityLabel("下一集")
                 Spacer(minLength: 0)
-                Button { panel = .speed } label: {
-                    Text(PlaybackSpeed.label(Double(engine.effectiveSpeed))).frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel("播放倍速")
-                Button("选集") { panel = .episodes }.frame(minWidth: 44, minHeight: 44)
-                Button("换源") { panel = .sources }.frame(minWidth: 44, minHeight: 44)
+                Button { panel = .speed } label: { icon("speedometer") }
+                    .accessibilityLabel("播放倍速").accessibilityValue(PlaybackSpeed.label(Double(engine.effectiveSpeed)))
+                Button { panel = .episodes } label: { icon("list.bullet.rectangle") }.accessibilityLabel("选集")
+                Button { panel = .sources } label: { icon("arrow.triangle.2.circlepath") }.accessibilityLabel("换源")
+                Button {
+                    engine.aspect = engine.aspect.next
+                    show(engine.aspect.rawValue)
+                } label: { icon("aspectratio") }
+                    .accessibilityLabel("切换画面比例").accessibilityValue(engine.aspect.rawValue)
                 Button {
                     guard let scene else { return }
-                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: scene.interfaceOrientation.isPortrait ? .landscape : .portrait)) { _ in
+                    let mask: UIInterfaceOrientationMask = scene.interfaceOrientation.isPortrait ? landscapeDirection.mask : .portrait
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
                         show("请旋转设备或退出分屏")
                     }
-                } label: { icon("rotate.right") }.accessibilityLabel("切换横竖屏")
+                } label: { icon(rotationIcon) }.accessibilityLabel("切换横竖屏")
             }.font(.subheadline)
         }
-        .padding(.horizontal, 10).padding(.top, 12)
+        .padding(.horizontal, 6).padding(.top, 12)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea().allowsHitTesting(false))
     }
 
-    @ViewBuilder private func panelView(_ current: Panel) -> some View {
+    private var progressBar: some View {
+        let duration = engine.duration
+        let time = scrubTime ?? preview ?? engine.position
+        return GeometryReader { geometry in
+            let width = max(0, geometry.size.width - 16)
+            let played = width * CGFloat(min(1, max(0, time / max(1, duration))))
+            let buffered = width * CGFloat(min(1, engine.buffered / max(1, duration)))
+            let diameter: CGFloat = scrubTime == nil ? 12 : 16
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.25)).frame(width: width, height: 4)
+                Capsule().fill(.white.opacity(0.45)).frame(width: buffered, height: 4)
+                Capsule().fill(Color.moon).frame(width: played, height: 4)
+                Circle().fill(.white).frame(width: diameter, height: diameter)
+                    .offset(x: played - diameter / 2)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .updating($scrubTime) { value, state, _ in
+                    state = Self.scrubPosition(x: value.location.x, width: width, duration: duration)
+                }
+                .onEnded { value in
+                    preview = Self.scrubPosition(x: value.location.x, width: width, duration: duration)
+                    commit()
+                })
+        }
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue(playbackClock(time) + " / " + playbackClock(duration))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: preview = min(duration, time + 10)
+            case .decrement: preview = max(0, time - 10)
+            @unknown default: return
+            }
+            commit()
+        }
+        .disabled(duration <= 0)
+    }
+
+    static func scrubPosition(x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        guard width > 0, duration > 0 else { return 0 }
+        return Double(min(1, max(0, (x - 8) / width))) * duration
+    }
+
+    private var rotationIcon: String {
+        switch scene?.interfaceOrientation {
+        case .landscapeLeft: return "rotate.left"
+        case .landscapeRight: return "rotate.right"
+        default: return landscapeDirection == .left ? "rotate.left" : "rotate.right"
+        }
+    }
+
+    @ViewBuilder private func panelView(_ current: Panel, contentInset: CGFloat = 0) -> some View {
         if current == .skip {
             SkipEditor(settings: library.skip(video), position: engine.webPosition, duration: engine.webDuration) {
                 library.saveSkip(video, settings: $0)
@@ -387,6 +487,7 @@ struct PlayerScreen: View {
                         back: current.hasParent ? { panel = .more } : nil,
                         reversed: current == .episodes ? $backwards : nil) {
                 panelContent(current)
+                    .padding(.trailing, contentInset)
             }
         }
     }
@@ -416,11 +517,8 @@ struct PlayerScreen: View {
             }
         case .more:
             options
-        case .aspect:
-            ChoiceGrid(options: ["原始比例", "铺满屏幕", "16:9", "4:3"], selected: engine.aspect, label: { $0 }) {
-                engine.aspect = $0
-                panel = nil
-            }
+        case .cast:
+            CastPanel(cast: cast, engine: engine)
         case .timer:
             ChoiceGrid(options: [0, 15, 30, 60, 90, -1], selected: timerSelection, label: timerLabel, select: setTimer)
         case .audio, .subtitles:
@@ -480,6 +578,7 @@ struct PlayerScreen: View {
 
     private func icon(_ name: String) -> some View {
         Image(systemName: name).font(.title3.weight(.medium)).frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 
     private func reveal(_ visible: Bool) {
@@ -543,28 +642,36 @@ struct PlayerScreen: View {
 
     private func save() {
         guard engine.duration > 0, video.episodes.indices.contains(index) else { return }
-        library.save(video, index: index, time: engine.webPosition, duration: engine.webDuration)
+        library.save(video, index: index, time: cast.position ?? engine.webPosition, duration: engine.webDuration)
         lastSaved = Date()
     }
 
     private func tick(_ now: Date) {
         guard !closing else { return }
-        engine.tick(showProgress: controls && (panel == nil || panel == .more))
+        engine.tick(showProgress: controls && panel == nil)
         if UIApplication.shared.isIdleTimerDisabled != engine.playing {
             UIApplication.shared.isIdleTimerDisabled = engine.playing
         }
         if !hint.isEmpty && now >= clearAt { hint = "" }
-        if engine.playing && controls && !engine.loading && preview == nil && panel == nil && now >= hideAt { reveal(false) }
+        if engine.playing && controls && !engine.loading && preview == nil && scrubTime == nil && panel == nil && now >= hideAt {
+            reveal(false)
+        }
         if engine.failure != nil { locked = false }
-        if now.timeIntervalSince(lastRemote) >= 1 {
+        if cast.device == nil && now.timeIntervalSince(lastRemote) >= 1 {
             remote.update(video, index: index, engine: engine, account: api.account)
             lastRemote = now
         }
         if let stopAt, now >= stopAt {
+            guard !cast.busy else { return }
             self.stopAt = nil
+            if cast.device != nil && !cast.paused { cast.control() }
             engine.pause()
             save()
             reveal(true)
+            return
+        }
+        if cast.device != nil {
+            if cast.position != nil && !cast.paused && now.timeIntervalSince(lastSaved) >= 15 { save() }
             return
         }
         if engine.playing && now.timeIntervalSince(lastSaved) >= 15 { save() }
@@ -586,11 +693,6 @@ struct PlayerScreen: View {
         }
     }
 
-    private func changeMode() {
-        engine.compatible.toggle()
-        switchTo(target, at: engine.duration > 0 ? engine.webPosition : resume)
-    }
-
     private func changeEpisode(_ number: Int) {
         guard video.episodes.indices.contains(number) else { return }
         switchTo(video, episode: number)
@@ -598,6 +700,7 @@ struct PlayerScreen: View {
 
     private func switchTo(_ source: Video, at start: Double = 0, episode: Int? = nil) {
         save()
+        cast.disconnect(stop: true)
         engine.stop()
         if let episode { index = episode }
         finished = false

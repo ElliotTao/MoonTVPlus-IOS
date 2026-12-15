@@ -46,8 +46,34 @@ struct FilmGrid: View {
     }
 }
 
+struct SearchHistory {
+    private let key: String
+    private let defaults: UserDefaults
+
+    init(scope: String, defaults: UserDefaults = .standard) {
+        self.key = "searchHistory." + scope
+        self.defaults = defaults
+    }
+
+    var terms: [String] { defaults.stringArray(forKey: key) ?? [] }
+
+    func record(_ input: String) {
+        let term = input.trimmed
+        guard !term.isEmpty else { return }
+        let previous = terms.filter { $0.caseInsensitiveCompare(term) != .orderedSame }
+        defaults.set([term] + Array(previous.prefix(19)), forKey: key)
+    }
+
+    func remove(_ term: String) { defaults.set(terms.filter { $0 != term }, forKey: key) }
+    func clear() { defaults.removeObject(forKey: key) }
+}
+
 struct SearchView: View {
     @EnvironmentObject private var api: MoonAPI
+    @EnvironmentObject private var library: Library
+    @State private var recent = [String]()
+    @State private var confirmClear = false
+    private var history: SearchHistory { SearchHistory(scope: library.scope) }
     @State private var keyword: String
     @State private var submitted: String
     @State private var result = [Video]()
@@ -98,6 +124,11 @@ struct SearchView: View {
             }
         }
         .onChange(of: keyword) { if $0.isEmpty { submitted = ""; request = UUID() } }
+        .onAppear { recent = history.terms }
+        .alert("清空本机搜索记录？", isPresented: $confirmClear) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) { history.clear(); recent = [] }
+        }
         .task(id: request) {
             if completedRequest != request { await search() }
         }
@@ -111,11 +142,7 @@ struct SearchView: View {
                 .frame(minHeight: 44)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.search)
-                .onSubmit {
-                    editing = false
-                    submitted = keyword.trimmed
-                    request = UUID()
-                }
+                .onSubmit { submit(keyword) }
             if !keyword.isEmpty {
                 Button { keyword = ""; editing = true } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -128,9 +155,49 @@ struct SearchView: View {
         .padding(.horizontal).padding(.vertical, 8)
     }
 
+    private func submit(_ text: String) {
+        editing = false
+        keyword = text.trimmed
+        submitted = keyword
+        request = UUID()
+    }
+
+    private var historyList: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("最近搜索").font(.headline)
+                Spacer()
+                Button { confirmClear = true } label: {
+                    Image(systemName: "trash").frame(width: 44, height: 44)
+                }.accessibilityLabel("清空搜索记录")
+            }
+            ForEach(recent, id: \.self) { term in
+                HStack(spacing: 0) {
+                    Button { submit(term) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "clock").foregroundStyle(.secondary)
+                            Text(term).lineLimit(1)
+                            Spacer()
+                        }.frame(minHeight: 46).contentShape(Rectangle())
+                    }
+                    Button {
+                        history.remove(term)
+                        recent = history.terms
+                    } label: {
+                        Image(systemName: "xmark").font(.footnote).foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("删除搜索记录 \(term)")
+                }
+                Divider()
+            }
+        }.buttonStyle(.plain)
+    }
+
     private var results: some View {
         VStack(spacing: 0) {
-            if submitted.isEmpty {
+            if submitted.isEmpty && !recent.isEmpty {
+                historyList
+            } else if submitted.isEmpty {
                 Label("搜索电影、剧集、动漫或综艺", systemImage: "magnifyingglass")
                     .foregroundStyle(.secondary).padding(.top, 100)
             } else if loading { ProgressView().padding(.top, 64) }
@@ -155,6 +222,8 @@ struct SearchView: View {
         guard !refreshing || !loading else { return }
         let id = request
         if !refreshing {
+            history.record(submitted)
+            recent = history.terms
             loading = true
             source = ""
             result = []

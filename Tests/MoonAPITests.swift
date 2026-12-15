@@ -13,6 +13,22 @@ private final class MockSite: URLProtocol {
         var status = 200
         let body: String
         switch url.path {
+        case "/api/playrecords" where auth == "Bearer history":
+            if request.httpMethod == "DELETE" {
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                let key = query?.first(where: { $0.name == "key" })?.value
+                XCTAssertTrue(key == "s+1" || key == "s+2")
+                body = key == "s+1" ? #"{"success":true}"# : #"{"success":false}"#
+            } else {
+                XCTAssertEqual(request.httpMethod, "GET")
+                body = """
+                {"s+1":{"title":"First","source_name":"A","save_time":2},
+                 "s+2":{"title":"Second","source_name":"B","save_time":1}}
+                """
+            }
+        case "/api/favorites", "/api/skipconfigs":
+            XCTAssertEqual(auth, "Bearer history")
+            body = "{}"
         case "/api/douban/categories":
             XCTAssertEqual(url.host, "tv.example.org")
             XCTAssertEqual(auth, "Bearer catalog")
@@ -70,6 +86,26 @@ final class MoonAPITests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockSite.self]
         return configuration
+    }
+
+    @MainActor
+    func testHistoryDeletionPersistsOnlyWhenAccepted() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!,
+                              username: UUID().uuidString, token: "history")
+        defer { UserDefaults.standard.removeObject(forKey: "library." + account.scope) }
+        let api = MoonAPI(account: account, configuration: config) { _ in }
+        let library = Library(api: api, scope: account.scope)
+        await library.refresh()
+        XCTAssertEqual(library.records.map(\.id), ["s+1", "s+2"])
+        try await library.remove("s+1")
+        XCTAssertEqual(library.records.map(\.id), ["s+2"])
+        do {
+            try await library.remove("s+2")
+            XCTFail("The site rejected this deletion")
+        } catch AppError.message(_) {}
+        XCTAssertEqual(library.records.map(\.id), ["s+2"])
+        let restored = Library(api: api, scope: account.scope)
+        XCTAssertEqual(restored.records.map(\.id), ["s+2"])
     }
 
     @MainActor

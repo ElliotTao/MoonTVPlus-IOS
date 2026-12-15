@@ -293,37 +293,58 @@ struct DetailView: View {
     }
 }
 
+struct EpisodePagination {
+    let columns: Int
+    let perPage: Int
+    let pages: Int
+    let currentPage: Int
+
+    init(width: CGFloat, total: Int, current: Int, reversed: Bool) {
+        columns = max(3, Int(width / 64))
+        perPage = columns * 3
+        pages = (total + perPage - 1) / perPage
+        let offset = max(0, reversed ? total - 1 - current : current)
+        currentPage = min(max(0, pages - 1), offset / perPage)
+    }
+}
+
 struct EpisodePages: View {
     let video: Video
     let current: Int
     let reversed: Bool
     let select: (Int) -> Void
     @State private var page = 0
+    @State private var pages = 1
     var body: some View {
-        GeometryReader { box in
-            let columns = max(3, Int(box.size.width / 64))
-            let count = columns * 3
-            let total = video.episodes.count
-            let target = max(0, reversed ? total - 1 - current : current) / count
-            TabView(selection: $page) {
-                ForEach(0..<((total + count - 1) / count), id: \.self) { p in
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-                        ForEach((p * count)..<min(total, (p + 1) * count), id: \.self) { offset in
-                            let index = reversed ? total - 1 - offset : offset
-                            Button { select(index) } label: {
-                                Text(video.episodeName(index)).font(.caption).lineLimit(2)
-                                    .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
-                                    .foregroundStyle(index == current ? Color.onMoon : Color.primary)
-                                    .background(index == current ? Color.moon : Color.panel, in: RoundedRectangle(cornerRadius: 14))
+        VStack(spacing: 6) {
+            GeometryReader { box in
+                let total = video.episodes.count
+                let layout = EpisodePagination(width: box.size.width, total: total, current: current, reversed: reversed)
+                let count = layout.perPage
+                TabView(selection: $page) {
+                    ForEach(0..<layout.pages, id: \.self) { p in
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: layout.columns), spacing: 8) {
+                            ForEach((p * count)..<min(total, (p + 1) * count), id: \.self) { offset in
+                                let index = reversed ? total - 1 - offset : offset
+                                Button { select(index) } label: {
+                                    Text(video.episodeName(index)).font(.caption).lineLimit(2)
+                                        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                                        .foregroundStyle(index == current ? Color.onMoon : Color.primary)
+                                        .background(index == current ? Color.moon : Color.panel, in: RoundedRectangle(cornerRadius: 14))
+                                }
                             }
-                        }
-                    }.frame(maxHeight: .infinity, alignment: .top).tag(p)
+                        }.frame(maxHeight: .infinity, alignment: .top).tag(p)
+                    }
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .onAppear { pages = layout.pages; page = layout.currentPage }
+                .onChange(of: layout.pages) { pages = $0; page = layout.currentPage }
+                .onChange(of: layout.currentPage) { page = $0 }
+                .onChange(of: reversed) { _ in page = layout.currentPage }
+            }.frame(height: 148)
+            if pages > 1 {
+                PageDots(count: pages, page: $page)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .onAppear { page = target }
-            .onChange(of: target) { page = $0 }
-            .onChange(of: reversed) { _ in page = target }
-        }.frame(height: 148)
+        }
     }
 }

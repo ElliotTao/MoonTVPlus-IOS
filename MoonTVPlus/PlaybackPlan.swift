@@ -82,6 +82,32 @@ struct PlaybackPlan {
     var removed = 0.0
     var cuts: [Range<Double>] = []
 
+    struct Attempt: Equatable {
+        let native: Bool
+        let filtered: Bool
+    }
+
+    func attempts(autoPicture: Bool) -> [Attempt] {
+        // Prefer an AVPlayerLayer for automatic PiP, but keep the filtered timeline on fallback.
+        let formats = ["m3u8", "m3u", "mp4", "m4v", "mov"]
+        let nativeSource = original.scheme?.lowercased() == "https" &&
+            (formats.contains(original.pathExtension.lowercased()) || mayBePlaylist)
+        var result = [Attempt]()
+        for useFilter in filtered == nil ? [false] : [true, false] {
+            let nativeFirst = autoPicture && (useFilter || nativeSource)
+            let order = cookie != nil ? [true] : [nativeFirst, !nativeFirst]
+            result += order.map { Attempt(native: $0, filtered: useFilter) }
+        }
+        return result
+    }
+
+    var castURL: URL? {
+        guard cookie == nil, let host = original.host?.lowercased(),
+              !host.hasPrefix("127."), !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host),
+              original.user == nil, original.password == nil else { return nil }
+        return original
+    }
+
     func localTime(_ original: Double) -> Double {
         max(0, original - cuts.reduce(0) { $0 + max(0, min(original, $1.upperBound) - $1.lowerBound) })
     }

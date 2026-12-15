@@ -30,6 +30,15 @@ enum BackgroundMode: String, CaseIterable {
     case picture = "自动画中画", audio = "仅后台音频", pause = "后台暂停"
 }
 
+enum LandscapeDirection: String, CaseIterable {
+    case left = "机顶向左", right = "机顶向右"
+
+    // UIKit names interface orientations after the side with the Home button.
+    var mask: UIInterfaceOrientationMask {
+        self == .left ? .landscapeRight : .landscapeLeft
+    }
+}
+
 @main
 struct MoonTVPlusApp: App {
     @StateObject private var api = MoonAPI()
@@ -45,7 +54,7 @@ struct MoonTVPlusApp: App {
             .environmentObject(api)
             .preferredColorScheme(theme.scheme)
             .symbolVariant(.none)
-            .tint(.moonText)
+            .tint(.moon)
         }
     }
 }
@@ -149,6 +158,7 @@ struct SettingsView: View {
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("speed") private var speed = 1.0
     @AppStorage("background") private var background = BackgroundMode.picture
+    @AppStorage("landscapeDirection") private var landscapeDirection = LandscapeDirection.left
     @AppStorage("speedTimeout") private var speedTimeout = 4
     @AppStorage("filterMode") private var mode = FilterMode.enhanced
     @State private var douban = DoubanSettings.load()
@@ -185,6 +195,8 @@ struct SettingsView: View {
                         Toggle("自动连播", isOn: $autoplay)
                         SettingChoice(title: "默认倍速", selection: $speed,
                                       options: PlaybackSpeed.options, label: PlaybackSpeed.label)
+                        SettingChoice(title: "横屏方向", selection: $landscapeDirection,
+                                      options: LandscapeDirection.allCases, label: \.rawValue)
                         SettingChoice(title: "后台播放", selection: $background,
                                       options: BackgroundMode.allCases, label: \.rawValue)
                         Stepper("测速超时  \(speedTimeout) 秒", value: $speedTimeout, in: 4...30)
@@ -212,5 +224,6 @@ struct SettingsView: View {
             .preferredColorScheme(theme.scheme)
             .onAppear { selectedMode = mode }
         }
+        .tint(.moon)
     }
 }

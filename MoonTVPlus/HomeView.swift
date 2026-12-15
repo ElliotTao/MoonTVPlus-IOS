@@ -85,6 +85,8 @@ struct HomeView: View {
     @State private var sub = 0
     @State private var visited: Set<Channel> = [.home]
     @State private var jump = 0
+    @State private var removingRecords = Set<String>()
+    @State private var deletionError: String?
     @Namespace private var navigation
     @Namespace private var segment
     private let sections = ["首页", "播放历史", "收藏夹"]
@@ -106,6 +108,11 @@ struct HomeView: View {
         .overlay(alignment: .bottom) { navigationBar }
         .background(Color.canvas.ignoresSafeArea())
         .sheet(isPresented: $settings) { SettingsView() }
+        .alert("删除播放记录失败", isPresented: Binding(
+            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("好") { deletionError = nil }
+        } message: { Text(deletionError ?? "") }
         .onChange(of: channel) { value in
             visited.insert(value)
             if value == .home { Task { await library.refresh() } }
@@ -121,10 +128,11 @@ struct HomeView: View {
                     BrowseView(channel: page, active: visible)
                 } else if index == 0 {
                     Highlights(channel: $channel, sub: $sub, active: visible)
+                } else if index == 1 {
+                    history(active: visible)
                 } else {
                     ChannelList(active: visible) {
-                        if index == 1 { history }
-                        else if library.favorites.isEmpty { empty("还没有收藏", "heart") }
+                        if library.favorites.isEmpty { empty("还没有收藏", "heart") }
                         else { FilmGrid(films: library.favorites.map(\.film)).padding(.horizontal) }
                     }
                     .refreshable { await library.refresh() }
@@ -145,17 +153,50 @@ struct HomeView: View {
         }.foregroundStyle(.secondary).padding(.top, 100)
     }
 
-    private var history: some View {
+    private func history(active: Bool) -> some View {
         let records = library.records
-        return LazyVStack(spacing: 12) {
-            if records.isEmpty { empty("还没有播放记录", "clock") }
+        return List {
+            Color.clear.frame(height: 5).id("start")
+                .background(ScrollTarget(enabled: active))
+                .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            if records.isEmpty {
+                empty("还没有播放记录", "clock")
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+            }
             ForEach(records) { item in
                 CoverLink(film: item.film, resume: true) {
                     HistoryRow(item: item)
                 }
                 .accessibilityValue(item.caption)
+                .disabled(removingRecords.contains(item.id))
+                .overlay { if removingRecords.contains(item.id) { ProgressView() } }
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button { deleteRecord(item.id) } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    .tint(.red)
+                    .disabled(removingRecords.contains(item.id))
+                }
             }
-        }.padding(.horizontal)
+            Color.clear.frame(height: 76)
+                .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+        }
+        .environment(\.defaultMinListRowHeight, 0)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .refreshable { await library.refresh() }
+    }
+
+    private func deleteRecord(_ key: String) {
+        guard removingRecords.insert(key).inserted else { return }
+        Task {
+            defer { removingRecords.remove(key) }
+            do { try await library.remove(key) }
+            catch { deletionError = error.localizedDescription }
+        }
     }
 
     private var header: some View {
@@ -290,7 +331,6 @@ struct Highlights: View {
     @State private var errors = [Channel: String]()
     @State private var requests = [Channel: UUID]()
     @State private var loadedRoutes: DoubanRoutes?
-    @State private var selected = 0
     private let categories = Array(Channel.allCases.dropFirst())
     private var featured: [Film] {
         for channel in [Channel.movie, .tv, .show, .anime] {
@@ -313,20 +353,11 @@ struct Highlights: View {
                 await reload()
                 if !Task.isCancelled { loadedRoutes = routes }
             }
-            .onChange(of: featured.count) { count in
-                if selected >= count { selected = 0 }
-            }
-            .task(id: active) {
-                while active && !Task.isCancelled {
-                    do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
-                    if featured.count > 1 { withAnimation { selected = (selected + 1) % featured.count } }
-                }
-            }
     }
 
     private var sections: some View {
         VStack(alignment: .leading, spacing: 24) {
-            if !featured.isEmpty { hero }
+            if !featured.isEmpty { FeaturedCarousel(films: featured, active: active).id(featured.map(\.id)) }
             else {
                 Group {
                     if categories.allSatisfy({ errors[$0] != nil || shelves[$0] != nil }) {
@@ -345,6 +376,7 @@ struct Highlights: View {
                                     .overlay(alignment: .bottom) {
                                         ProgressView(value: item.entry.progress).tint(.moon).padding(8)
                                     }.clipShape(RoundedRectangle(cornerRadius: 14))
+                                    .overlay { CoverBorder(radius: 14) }
                                 Text(item.entry.title).font(.subheadline.weight(.semibold))
                                 Text(item.caption).font(.caption).foregroundStyle(.secondary)
                             }.lineLimit(1).frame(width: 178, alignment: .leading)
@@ -388,9 +420,39 @@ struct Highlights: View {
         }
     }
 
-    private var hero: some View {
+    private func shelf<Content: View>(_ title: String, more: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: more) {
+                HStack {
+                    Text(title).font(.title3.bold())
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.subheadline).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) { content() }.padding(.horizontal).background(ScrollTarget(enabled: false))
+            }
+        }
+    }
+}
+
+struct FeaturedCarousel: View {
+    let films: [Film]
+    let active: Bool
+    @State private var selected = 0
+
+    static func index(_ page: Int, count: Int) -> Int {
+        guard count > 1 else { return 0 }
+        return (page % count + count) % count
+    }
+
+    var body: some View {
+        let count = films.count
+        // Keep another page available if a second swipe starts while the first is settling.
+        let slots = count > 1 ? (-2..<(count + 2)) : (0..<count)
         TabView(selection: $selected) {
-            ForEach(Array(featured.enumerated()), id: \.element.id) { i, film in
+            ForEach(slots, id: \.self) { i in
+                let film = films[Self.index(i, count: count)]
                 CoverLink(film: film, allowsLongPress: false) {
                     ZStack(alignment: .bottomLeading) {
                         Artwork(path: film.poster).blur(radius: 18).scaleEffect(1.22)
@@ -405,21 +467,30 @@ struct Highlights: View {
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 16)
                 }.tag(i)
             }
-        }.tabViewStyle(.page).frame(height: 248)
-    }
-
-    private func shelf<Content: View>(_ title: String, more: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button(action: more) {
-                HStack {
-                    Text(title).font(.title3.bold())
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.subheadline).foregroundStyle(.secondary)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) { content() }.padding(.horizontal).background(ScrollTarget(enabled: false))
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never)).frame(height: 248)
+        .overlay(alignment: .bottom) {
+            if count > 1 {
+                PageDots(count: count, page: Binding(get: { Self.index(selected, count: count) },
+                                                     set: { selected = $0 }), onPoster: true)
+                    .frame(width: CGFloat(count * 18)).padding(.bottom, 8)
             }
+        }
+        .task(id: active ? selected : nil) {
+            guard active, count > 1 else { return }
+            let page = selected
+            if selected < 0 || selected >= count {
+                // Let a programmatic page animation finish before moving to its identical real page.
+                do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
+                guard page == selected, !Task.isCancelled else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { selected = Self.index(page, count: count) }
+                return
+            }
+            do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+            guard page == selected, !Task.isCancelled else { return }
+            withAnimation { selected = page + 1 }
         }
     }
 }

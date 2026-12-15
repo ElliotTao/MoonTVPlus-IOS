@@ -3,15 +3,94 @@ import XCTest
 
 final class MoonUpgradeTests: XCTestCase {
     @MainActor
+    func testLandscapeDirectionAndScrubbing() {
+        XCTAssertEqual(LandscapeDirection.left.mask, .landscapeRight)
+        XCTAssertEqual(LandscapeDirection.right.mask, .landscapeLeft)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: -10, width: 200, duration: 300), 0)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: 8, width: 200, duration: 300), 0)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: 108, width: 200, duration: 300), 150)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: 208, width: 200, duration: 300), 300)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: 220, width: 200, duration: 300), 300)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: 20, width: 0, duration: 300), 0)
+        XCTAssertEqual(PlayerScreen.scrubPosition(x: 20, width: 200, duration: 0), 0)
+    }
+
+    func testSearchHistoryIsBoundedPersistentAndScoped() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = SearchHistory(scope: "alice", defaults: defaults)
+        let other = SearchHistory(scope: "bob", defaults: defaults)
+        other.record("private")
+        for index in 0...20 { history.record("Film \(index)") }
+        XCTAssertEqual(history.terms.count, 20)
+        XCTAssertEqual(history.terms.last, "Film 1")
+        history.record("  film 7\n")
+        history.record("    ")
+        XCTAssertEqual(history.terms.count, 20)
+        XCTAssertEqual(history.terms.first, "film 7")
+        XCTAssertFalse(history.terms.contains("Film 7"))
+        XCTAssertEqual(SearchHistory(scope: "alice", defaults: defaults).terms, history.terms)
+        history.remove("film 7")
+        XCTAssertEqual(history.terms.first, "Film 20")
+        history.clear()
+        XCTAssertTrue(history.terms.isEmpty)
+        XCTAssertEqual(other.terms, ["private"])
+    }
+
+    func testVideoAspectCycle() throws {
+        let first = VideoAspect.original
+        XCTAssertNil(first.ratio)
+        XCTAssertEqual(first.next, .fill)
+        XCTAssertNil(first.next.ratio)
+        XCTAssertEqual(first.next.next, .wide)
+        XCTAssertEqual(try XCTUnwrap(first.next.next.ratio), 16.0 / 9, accuracy: 0.001)
+        XCTAssertEqual(first.next.next.next, .classic)
+        XCTAssertEqual(try XCTUnwrap(first.next.next.next.ratio), 4.0 / 3, accuracy: 0.001)
+        XCTAssertEqual(first.next.next.next.next, first)
+    }
+
+    @MainActor
+    func testFeaturedCarouselWrapsInBothDirections() {
+        XCTAssertEqual(FeaturedCarousel.index(-2, count: 5), 3)
+        XCTAssertEqual(FeaturedCarousel.index(-1, count: 5), 4)
+        XCTAssertEqual(FeaturedCarousel.index(4, count: 5), 4)
+        XCTAssertEqual(FeaturedCarousel.index(5, count: 5), 0)
+        XCTAssertEqual(FeaturedCarousel.index(6, count: 5), 1)
+        XCTAssertEqual(FeaturedCarousel.index(-2, count: 2), 0)
+        XCTAssertEqual(FeaturedCarousel.index(0, count: 1), 0)
+    }
+
+    @MainActor
     func testPlayerPanelsAdaptToRotation() throws {
         let phone = CGSize(width: 844, height: 390)
         let tablet = CGSize(width: 1194, height: 834)
-        for panel in [PlayerScreen.Panel.episodes, .sources, .speed, .more, .aspect, .timer, .audio, .subtitles, .filtering] {
+        for panel in [PlayerScreen.Panel.episodes, .sources, .speed, .more, .cast, .timer, .audio, .subtitles, .filtering] {
             XCTAssertEqual(try XCTUnwrap(panel.drawerWidth(in: phone)), 337.6, accuracy: 0.01)
             XCTAssertEqual(try XCTUnwrap(panel.drawerWidth(in: tablet)), 477.6, accuracy: 0.01)
             XCTAssertNil(panel.drawerWidth(in: CGSize(width: phone.height, height: phone.width)))
         }
         XCTAssertNil(PlayerScreen.Panel.skip.drawerWidth(in: phone))
+        let pro = CGSize(width: 852, height: 393)
+        XCTAssertEqual(try XCTUnwrap(PlayerScreen.Panel.more.drawerWidth(in: pro)), 340.8, accuracy: 0.01)
+        XCTAssertEqual(PlayerScreen.Panel.contentInset(trailing: 59, orientation: .landscapeRight), 0)
+        XCTAssertEqual(PlayerScreen.Panel.contentInset(trailing: 59, orientation: .landscapeLeft), 47)
+        XCTAssertEqual(PlayerScreen.Panel.contentInset(trailing: 0, orientation: .landscapeLeft), 0)
+    }
+
+    func testEpisodePaginationTracksRotationAndOrdering() {
+        let full = EpisodePagination(width: 350, total: 15, current: 14, reversed: false)
+        XCTAssertEqual(full.pages, 1)
+        XCTAssertEqual(full.currentPage, 0)
+        let portrait = EpisodePagination(width: 350, total: 31, current: 30, reversed: false)
+        XCTAssertEqual(portrait.pages, 3)
+        XCTAssertEqual(portrait.currentPage, 2)
+        let landscape = EpisodePagination(width: 704, total: 31, current: 30, reversed: false)
+        XCTAssertEqual(landscape.pages, 1)
+        XCTAssertEqual(landscape.currentPage, 0)
+        let reversed = EpisodePagination(width: 350, total: 31, current: 0, reversed: true)
+        XCTAssertEqual(reversed.currentPage, 2)
+        XCTAssertEqual(EpisodePagination(width: 0, total: 0, current: 0, reversed: true).pages, 0)
     }
 
     func testRefreshMatchesEpisodeAfterReorderingOrURLChange() throws {

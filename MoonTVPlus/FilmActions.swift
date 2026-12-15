@@ -68,6 +68,29 @@ final class Router: ObservableObject {
     }
 }
 
+private struct CoverHighlight: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var coverHighlighted: Bool {
+        get { self[CoverHighlight.self] }
+        set { self[CoverHighlight.self] = newValue }
+    }
+}
+
+struct CoverBorder: View {
+    @Environment(\.coverHighlighted) private var highlighted
+    var radius: CGFloat = 12
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .strokeBorder(Color.moon, lineWidth: 2)
+            .opacity(highlighted ? 1 : 0)
+            .allowsHitTesting(false)
+    }
+}
+
 struct CoverLink<Content: View>: View {
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var library: Library
@@ -111,13 +134,7 @@ struct CoverLink<Content: View>: View {
                     .updating($pressing) { down, state, _ in state = down }
                     .onEnded { _ in actions() }
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.moon, lineWidth: 2)
-                    .background(Color.moon.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                    .opacity(highlighted ? 1 : 0)
-                    .allowsHitTesting(false)
-            }
+            .environment(\.coverHighlighted, highlighted)
             .scaleEffect(highlighted && !reduceMotion ? 0.96 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: highlighted)
             .accessibilityAction(named: "更多操作") { actions() }

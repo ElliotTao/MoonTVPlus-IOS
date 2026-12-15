@@ -226,7 +226,7 @@ final class Library: ObservableObject {
     }
 
     func remove(_ key: String) async throws {
-        removing.insert(key)
+        guard removing.insert(key).inserted else { return }
         defer { removing.remove(key) }
         while uploading.contains(key) { try await Task.sleep(nanoseconds: 50_000_000) }
         try await delete("playrecords", key: key)
