@@ -110,6 +110,7 @@ struct SearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas.ignoresSafeArea())
         .navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
+        .background(MoonBackButtonStyle())
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Color.canvas, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)

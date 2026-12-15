@@ -15,6 +15,7 @@ struct PlayerScreen: View {
     @AppStorage("background") private var background = BackgroundMode.picture
     @AppStorage("landscapeDirection") private var landscapeDirection = LandscapeDirection.left
     @StateObject private var engine = PlaybackEngine()
+    @StateObject private var systemVolume = SystemVolume()
     @StateObject private var remote = PlaybackRemote()
     @StateObject private var cast = CastSession()
     @State private var video: Video
@@ -223,7 +224,7 @@ struct PlayerScreen: View {
             } else if locked {
                 Color.clear.contentShape(Rectangle()).onTapGesture { unlockVisible.toggle() }
             } else {
-                PlaybackGestures(pinch: { engine.aspect = $0 ? .fill : .original },
+                PlaybackGestures(systemVolume: systemVolume, pinch: { engine.aspect = $0 ? .fill : .original },
                                  tap: { reveal(!controls) }, doubleTap: doubleTap, hold: pressing, drag: drag)
                     .padding(.top, controls || engine.failure != nil ? 58 : 0)
                     .padding(.bottom, controls ? 110 : 0)
@@ -627,9 +628,13 @@ struct PlayerScreen: View {
             UIScreen.main.brightness = value
             show("亮度   \(Int(value * 100))%")
         case .volume:
-            if state == .began { origin = Double(engine.volume) }
-            engine.volume = min(1, max(0, Float(origin) + Float(delta)))
-            show("音量   \(Int(engine.volume * 100))%")
+            if state == .began { origin = Double(systemVolume.current); return }
+            let value = SystemVolume.target(from: Float(origin), delta: delta)
+            if systemVolume.set(value) {
+                show("音量   \(Int((value * 100).rounded()))%")
+            } else {
+                show("当前设备无法调节系统音量")
+            }
         }
     }
 

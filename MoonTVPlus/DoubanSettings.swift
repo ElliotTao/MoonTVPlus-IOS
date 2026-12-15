@@ -103,6 +103,7 @@ struct DoubanSettingsView: View {
             Button("恢复默认线路") { settings = DoubanSettings() }
         }
         .navigationTitle("豆瓣数据与图片").navigationBarTitleDisplayMode(.inline)
+        .background(MoonBackButtonStyle())
     }
 
     @ViewBuilder private func picker(_ title: String, _ route: Binding<DoubanRoute>,

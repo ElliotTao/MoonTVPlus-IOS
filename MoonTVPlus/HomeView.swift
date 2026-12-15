@@ -439,58 +439,98 @@ struct Highlights: View {
 struct FeaturedCarousel: View {
     let films: [Film]
     let active: Bool
-    @State private var selected = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var page = 0
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.28)))
+    private var drag: CGFloat = 0
 
     static func index(_ page: Int, count: Int) -> Int {
         guard count > 1 else { return 0 }
         return (page % count + count) % count
     }
 
+    nonisolated static func distance(_ position: CGFloat, count: Int) -> CGFloat {
+        count > 1 ? position.remainder(dividingBy: CGFloat(count)) : 0
+    }
+
+    // Wrap every frame of the animation so that only offscreen posters change sides.
+    struct PageOffset: GeometryEffect {
+        var position: CGFloat
+        let count: Int
+
+        var animatableData: CGFloat {
+            get { position }
+            set { position = newValue }
+        }
+
+        nonisolated func effectValue(size: CGSize) -> ProjectionTransform {
+            let distance = FeaturedCarousel.distance(position, count: count)
+            return ProjectionTransform(CGAffineTransform(translationX: distance * size.width, y: 0))
+        }
+    }
+
     var body: some View {
         let count = films.count
-        // Keep another page available if a second swipe starts while the first is settling.
-        let slots = count > 1 ? (-2..<(count + 2)) : (0..<count)
-        TabView(selection: $selected) {
-            ForEach(slots, id: \.self) { i in
-                let film = films[Self.index(i, count: count)]
-                CoverLink(film: film, allowsLongPress: false) {
-                    ZStack(alignment: .bottomLeading) {
-                        Artwork(path: film.poster).blur(radius: 18).scaleEffect(1.22)
-                        HStack { Spacer(); Poster(film: film).frame(width: 150).rotationEffect(.degrees(7)).offset(x: -18, y: -12) }
-                        LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text(film.title).font(.title.bold()).lineLimit(2)
-                            Text([film.year, film.rate.isEmpty ? "" : "豆瓣 " + film.rate].filter { !$0.isEmpty }.joined(separator: "   ·   "))
-                                .font(.subheadline)
-                        }.foregroundStyle(.white).padding(20).padding(.bottom, 20)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 16)
-                }.tag(i)
+        let current = Self.index(page, count: count)
+        GeometryReader { box in
+            ZStack {
+                ForEach(films.indices, id: \.self) { i in
+                    poster(films[i])
+                        .frame(width: box.size.width, height: box.size.height)
+                        .modifier(PageOffset(position: CGFloat(i - page) + drag, count: count))
+                        .allowsHitTesting(i == current)
+                        .accessibilityHidden(i != current)
+                }
             }
+            .contentShape(Rectangle())
+            .simultaneousGesture(swipe(width: max(1, box.size.width)), including: count > 1 ? .all : .subviews)
         }
-        .tabViewStyle(.page(indexDisplayMode: .never)).frame(height: 248)
+        .frame(height: 248).clipped()
         .overlay(alignment: .bottom) {
             if count > 1 {
-                PageDots(count: count, page: Binding(get: { Self.index(selected, count: count) },
-                                                     set: { selected = $0 }), onPoster: true)
-                    .frame(width: CGFloat(count * 18)).padding(.bottom, 8)
+                PageDots(count: count, page: Binding(get: { current }, set: { target in
+                    page += Int(Self.distance(CGFloat(target - current), count: count))
+                }), onPoster: true)
+                .frame(width: CGFloat(count * 18)).padding(.bottom, 8)
             }
         }
-        .task(id: active ? selected : nil) {
-            guard active, count > 1 else { return }
-            let page = selected
-            if selected < 0 || selected >= count {
-                // Let a programmatic page animation finish before moving to its identical real page.
-                do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
-                guard page == selected, !Task.isCancelled else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { selected = Self.index(page, count: count) }
-                return
-            }
+        .task(id: active && drag == 0 ? page : nil) {
+            guard active, count > 1, drag == 0 else { return }
             do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
-            guard page == selected, !Task.isCancelled else { return }
-            withAnimation { selected = page + 1 }
+            guard !Task.isCancelled, drag == 0 else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { page += 1 }
+        }
+    }
+
+    private func swipe(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .updating($drag) { value, offset, _ in
+                let delta = value.translation
+                guard abs(delta.width) > abs(delta.height) else { return }
+                offset = min(1, max(-1, delta.width / width))
+            }
+            .onEnded { value in
+                let delta = value.translation
+                guard abs(delta.width) > abs(delta.height) else { return }
+                let projected = value.predictedEndTranslation.width / width
+                guard abs(projected) > 0.35 else { return }
+                withAnimation(.easeOut(duration: 0.28)) { page += projected < 0 ? 1 : -1 }
+            }
+    }
+
+    private func poster(_ film: Film) -> some View {
+        CoverLink(film: film, allowsLongPress: false) {
+            ZStack(alignment: .bottomLeading) {
+                Artwork(path: film.poster).blur(radius: 18).scaleEffect(1.22)
+                HStack { Spacer(); Poster(film: film).frame(width: 150).rotationEffect(.degrees(7)).offset(x: -18, y: -12) }
+                LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(film.title).font(.title.bold()).lineLimit(2)
+                    Text([film.year, film.rate.isEmpty ? "" : "豆瓣 " + film.rate].filter { !$0.isEmpty }.joined(separator: "   ·   "))
+                        .font(.subheadline)
+                }.foregroundStyle(.white).padding(20).padding(.bottom, 20)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 16)
         }
     }
 }

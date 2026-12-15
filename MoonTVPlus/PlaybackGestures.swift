@@ -1,6 +1,35 @@
+import AVFoundation
+import MediaPlayer
 import SwiftUI
 
+@MainActor
+final class SystemVolume: ObservableObject {
+    // Keep the system control in the player's window, outside the gesture area.
+    let view: MPVolumeView = {
+        let control = MPVolumeView(frame: CGRect(x: -200, y: 0, width: 160, height: 44))
+        control.isUserInteractionEnabled = false
+        control.accessibilityElementsHidden = true
+        return control
+    }()
+
+    var current: Float { AVAudioSession.sharedInstance().outputVolume }
+
+    static func target(from start: Float, delta: CGFloat) -> Float {
+        min(1, max(0, start + Float(delta)))
+    }
+
+    func set(_ value: Float) -> Bool {
+        guard view.window != nil,
+              let slider = view.subviews.compactMap({ $0 as? UISlider }).first,
+              slider.isEnabled, !slider.isHidden else { return false }
+        slider.setValue(value, animated: false)
+        slider.sendActions(for: [.valueChanged, .touchUpInside])
+        return true
+    }
+}
+
 struct PlaybackGestures: UIViewRepresentable {
+    let systemVolume: SystemVolume
     var pinch: (Bool) -> Void
     var tap: () -> Void
     var doubleTap: (CGFloat) -> Void
@@ -20,6 +49,8 @@ struct PlaybackGestures: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
+        view.clipsToBounds = true
+        view.addSubview(systemVolume.view)
         let c = context.coordinator
         let single = UITapGestureRecognizer(target: c, action: #selector(Coordinator.single))
         let double = UITapGestureRecognizer(target: c, action: #selector(Coordinator.doubleTap(_:)))

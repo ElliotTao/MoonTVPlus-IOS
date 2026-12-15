@@ -62,6 +62,25 @@ final class MoonUpgradeTests: XCTestCase {
     }
 
     @MainActor
+    func testFeaturedPostersStayAdjacentWhileWrapping() {
+        XCTAssertEqual(FeaturedCarousel.distance(0.5, count: 1), 0)
+        for count in 2...5 {
+            for cycle in -2...2 {
+                let first = cycle * count
+                for step in 1..<20 {
+                    let progress = CGFloat(step) / 20
+                    let page = CGFloat(first - 1) + progress
+                    let outgoing = FeaturedCarousel.distance(CGFloat(count - 1) - page, count: count)
+                    let incoming = FeaturedCarousel.distance(-page, count: count)
+                    XCTAssertEqual(outgoing, -progress, accuracy: 0.0001)
+                    XCTAssertEqual(incoming, 1 - progress, accuracy: 0.0001)
+                }
+                XCTAssertEqual(FeaturedCarousel.distance(-CGFloat(first), count: count), 0)
+            }
+        }
+    }
+
+    @MainActor
     func testPlayerPanelsAdaptToRotation() throws {
         let phone = CGSize(width: 844, height: 390)
         let tablet = CGSize(width: 1194, height: 834)
@@ -114,6 +133,14 @@ final class MoonUpgradeTests: XCTestCase {
         XCTAssertEqual(PlaybackGestures.classify(CGPoint(x: -22, y: 12), left: false), .seek)
         XCTAssertEqual(PlaybackGestures.classify(CGPoint(x: 10, y: -21), left: true), .brightness)
         XCTAssertEqual(PlaybackGestures.classify(CGPoint(x: 9, y: 21), left: false), .volume)
+    }
+
+    @MainActor
+    func testVolumeDragUsesCurrentOutputAndClampsAtBothEnds() {
+        XCTAssertEqual(SystemVolume.target(from: 0.25, delta: 0.125), 0.375)
+        XCTAssertEqual(SystemVolume.target(from: 0.75, delta: -0.125), 0.625)
+        XCTAssertEqual(SystemVolume.target(from: 0.25, delta: -0.5), 0)
+        XCTAssertEqual(SystemVolume.target(from: 0.75, delta: 0.5), 1)
     }
 
     func testDeletedSegmentsMapToServerTimeline() throws {

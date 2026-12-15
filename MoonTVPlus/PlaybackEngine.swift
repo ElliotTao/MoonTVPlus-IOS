@@ -63,7 +63,6 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     @Published var speed: Float = 1 { didSet { player?.playbackRate = effectiveSpeed } }
     @Published var boosting = false { didSet { player?.playbackRate = effectiveSpeed } }
     var effectiveSpeed: Float { boosting ? 2 : speed }
-    @Published var volume: Float = 1 { didSet { player?.playbackVolume = volume } }
 
     private var player: (any MediaPlayerProtocol)?
     private var plan: PlaybackPlan?
@@ -243,7 +242,6 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     func readyToPlay(player: some MediaPlayerProtocol) {
         guard player === self.player else { return }
         player.playbackRate = effectiveSpeed
-        player.playbackVolume = volume
         tick()
         loadTracks()
         let start = filtered ? plan?.localTime(resumeAt) ?? resumeAt : resumeAt

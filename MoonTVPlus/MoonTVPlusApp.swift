@@ -15,6 +15,53 @@ extension Color {
     }
 }
 
+// Keep the native back button and interactive pop gesture. A template arrow
+// can be recolored for contrast by the navigation bar even with a SwiftUI tint.
+struct MoonBackButtonStyle: UIViewControllerRepresentable {
+    @Environment(\.colorScheme) private var scheme
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.scheme = scheme
+    }
+
+    final class Controller: UIViewController {
+        var scheme: ColorScheme = .light {
+            didSet { if oldValue != scheme { applyColor() } }
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            applyColor()
+        }
+
+        private func applyColor() {
+            guard let navigationController else { return }
+            var owner: UIViewController = self
+            while let parent = owner.parent, parent !== navigationController { owner = parent }
+            let bar = navigationController.navigationBar
+            let item = owner.navigationItem
+            let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+            let color = UIColor(Color.moon).resolvedColor(with: traits)
+            let mask = UIImage(systemName: "chevron.backward", withConfiguration:
+                UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+            let arrow = mask?.withTintColor(color, renderingMode: .alwaysOriginal)
+            func styled(_ base: UINavigationBarAppearance) -> UINavigationBarAppearance {
+                let appearance = base.copy() as! UINavigationBarAppearance
+                appearance.setBackIndicatorImage(arrow, transitionMaskImage: mask)
+                appearance.backButtonAppearance.normal.titleTextAttributes[.foregroundColor] = color
+                return appearance
+            }
+            let standard = item.standardAppearance ?? bar.standardAppearance
+            let compact = item.compactAppearance ?? bar.compactAppearance ?? standard
+            item.standardAppearance = styled(standard)
+            item.scrollEdgeAppearance = styled(item.scrollEdgeAppearance ?? bar.scrollEdgeAppearance ?? standard)
+            item.compactAppearance = styled(compact)
+            item.compactScrollEdgeAppearance = styled(item.compactScrollEdgeAppearance ?? bar.compactScrollEdgeAppearance ?? compact)
+        }
+    }
+}
+
 enum Theme: String, CaseIterable {
     case system = "跟随系统", light = "白天模式", dark = "黑夜模式"
     var scheme: ColorScheme? {
@@ -212,13 +259,20 @@ struct SettingsView: View {
             .navigationTitle("个人设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Text("关闭").foregroundStyle(Color.moon) }
+                        .buttonStyle(.plain)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button {
                         api.saveDoubanSettings(douban)
                         mode = selectedMode
                         dismiss()
-                    }.disabled(!douban.isValid)
+                    } label: {
+                        Text("保存").fontWeight(.semibold)
+                            .foregroundStyle(douban.isValid ? Color.moon : Color.secondary)
+                    }
+                    .buttonStyle(.plain).disabled(!douban.isValid)
                 }
             }
             .preferredColorScheme(theme.scheme)
