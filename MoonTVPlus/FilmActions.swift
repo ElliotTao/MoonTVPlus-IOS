@@ -174,6 +174,7 @@ private struct ScrollOffsetKey: PreferenceKey {
 struct ActionPanel: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var router: Router
+    @Environment(\.colorScheme) private var scheme
     let item: CoverAction
     @State private var expanded = false
     @State private var offset: CGFloat = 0
@@ -215,9 +216,10 @@ struct ActionPanel: View {
                     .onPreferenceChange(ScrollOffsetKey.self) { offset = $0 }
                     if !expanded && !item.compactOnly {
                         Button { resize(true) } label: {
-                            Image(systemName: "chevron.down").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.down").font(.subheadline.weight(.semibold))
+                                .foregroundStyle(scheme == .dark ? Color.white : Color.black)
                                 .frame(maxWidth: .infinity, minHeight: arrow).contentShape(Rectangle())
-                        }.accessibilityLabel("展开影片资料")
+                        }.buttonStyle(.plain).accessibilityLabel("展开影片资料")
                     }
                 }
                 .frame(maxWidth: 620)

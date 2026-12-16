@@ -117,6 +117,13 @@ struct SettingChoice<Value: Hashable>: View {
 }
 
 enum PlaybackSpeed {
-    static let options = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    static let options = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+
+    static func migrateSavedRate(defaults: UserDefaults = .standard) {
+        if let maximum = options.last, defaults.double(forKey: "speed") > maximum {
+            defaults.set(maximum, forKey: "speed")
+        }
+    }
+
     static func label(_ rate: Double) -> String { String(format: "%g×", rate) }
 }

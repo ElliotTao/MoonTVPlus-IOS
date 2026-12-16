@@ -51,7 +51,7 @@ final class MoonAPI: ObservableObject {
     }
 
     func saveDoubanSettings(_ settings: DoubanSettings) {
-        guard settings.isValid, settings != douban, let data = try? JSONEncoder().encode(settings) else { return }
+        guard settings != douban, let data = try? JSONEncoder().encode(settings) else { return }
         UserDefaults.standard.set(data, forKey: "doubanSettings")
         douban = settings
     }

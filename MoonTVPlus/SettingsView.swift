@@ -59,8 +59,6 @@ struct SettingsView: View {
     @AppStorage("background") private var background = BackgroundMode.picture
     @AppStorage("landscapeDirection") private var landscapeDirection = LandscapeDirection.left
     @AppStorage("filterMode") private var mode = FilterMode.enhanced
-    @State private var douban = DoubanSettings.load()
-    @State private var selectedMode = FilterMode.enhanced
     @State private var confirmLogout = false
     @State private var failure: String?
     @EnvironmentObject private var api: MoonAPI
@@ -77,11 +75,11 @@ struct SettingsView: View {
                 playback
                 SettingsCard(title: "本机去广告", footer: "标准沿用原始播放列表。增强会识别疑似插播。深度还会读取部分分片核对时间戳，可能延长起播时间。误跳正片时可切回标准。") {
                     SettingChoice(title: "过滤模式", icon: "shield.lefthalf.filled",
-                                  selection: $selectedMode, options: FilterMode.allCases, label: \.rawValue)
+                                  selection: $mode, options: FilterMode.allCases, label: \.rawValue)
                 }
-                SettingsCard(title: "数据与图片", footer: "修改线路后，点击右上角「保存」生效。") {
+                SettingsCard(title: "数据与图片") {
                     NavigationLink {
-                        DoubanSettingsView(settings: $douban)
+                        DoubanSettingsView()
                     } label: {
                         HStack {
                             SettingLabel(title: "豆瓣数据与图片", icon: "photo.on.rectangle")
@@ -103,24 +101,16 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Text("关闭").foregroundStyle(Color.deepMoon) }
-                        .buttonStyle(.plain)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        api.saveDoubanSettings(douban)
-                        mode = selectedMode
-                        dismiss()
-                    } label: {
-                        Text("保存").fontWeight(.semibold)
-                            .foregroundStyle(douban.isValid ? Color.deepMoon : Color.secondary)
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.backward").font(.body.weight(.semibold))
+                            .foregroundStyle(Color.deepMoon)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).disabled(!douban.isValid)
+                    .buttonStyle(.plain).accessibilityLabel("返回")
                 }
             }
         }
         .preferredColorScheme(theme.scheme)
-        .onAppear { selectedMode = mode }
         .tint(.deepMoon)
     }
 

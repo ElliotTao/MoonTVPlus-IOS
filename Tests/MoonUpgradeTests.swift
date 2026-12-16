@@ -2,6 +2,20 @@ import XCTest
 @testable import MoonTVPlus
 
 final class MoonUpgradeTests: XCTestCase {
+    func testPlaybackSpeedMigrationKeepsSupportedRates() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(PlaybackSpeed.options, [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2])
+        PlaybackSpeed.migrateSavedRate(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "speed"))
+        for rate in PlaybackSpeed.options + [2.5, 3] {
+            defaults.set(rate, forKey: "speed")
+            PlaybackSpeed.migrateSavedRate(defaults: defaults)
+            XCTAssertEqual(defaults.double(forKey: "speed"), min(rate, 2))
+        }
+    }
+
     @MainActor
     func testLandscapeDirectionAndScrubbing() {
         XCTAssertEqual(LandscapeDirection.left.mask, .landscapeRight)
@@ -13,6 +27,16 @@ final class MoonUpgradeTests: XCTestCase {
         XCTAssertEqual(PlayerScreen.scrubPosition(x: 220, width: 200, duration: 300), 300)
         XCTAssertEqual(PlayerScreen.scrubPosition(x: 20, width: 0, duration: 300), 0)
         XCTAssertEqual(PlayerScreen.scrubPosition(x: 20, width: 200, duration: 0), 0)
+    }
+
+    @MainActor
+    func testSearchBackSwipeRequiresRightwardDragFromLeftEdge() {
+        let right = CGSize(width: 60, height: -10)
+        XCTAssertTrue(SearchView.isBackSwipe(startX: 12, translation: right))
+        XCTAssertFalse(SearchView.isBackSwipe(startX: 120, translation: right))
+        XCTAssertFalse(SearchView.isBackSwipe(startX: 12, translation: CGSize(width: -60, height: 0)))
+        XCTAssertFalse(SearchView.isBackSwipe(startX: 12, translation: CGSize(width: 20, height: 0)))
+        XCTAssertFalse(SearchView.isBackSwipe(startX: 12, translation: CGSize(width: 60, height: -80)))
     }
 
     func testSearchHistoryIsBoundedPersistentAndScoped() throws {

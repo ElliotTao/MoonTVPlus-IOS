@@ -72,6 +72,7 @@ struct SearchHistory {
 struct SearchView: View {
     @EnvironmentObject private var api: MoonAPI
     @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
     @State private var recent = [String]()
     @State private var confirmClear = false
     private var history: SearchHistory { SearchHistory(scope: library.scope) }
@@ -99,24 +100,35 @@ struct SearchView: View {
     var body: some View {
         VStack(spacing: 0) {
             searchBar
-            ScrollView {
-                results
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal).padding(.bottom)
+            GeometryReader { area in
+                ScrollView {
+                    if submitted.isEmpty && recent.isEmpty {
+                        emptyHistory
+                            .frame(maxWidth: .infinity, minHeight: area.size.height)
+                            .contentShape(Rectangle())
+                            .onTapGesture { editing = false }
+                    } else {
+                        results
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal).padding(.bottom)
+                    }
+                }
+                .id(request)
+                .refreshable { await search(refreshing: true) }
+                .scrollDismissesKeyboard(.immediately)
             }
-            .id(request)
-            .refreshable { await search(refreshing: true) }
-            .scrollDismissesKeyboard(.immediately)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas.ignoresSafeArea())
-        .navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
-        .background(MoonBackButtonStyle(tint: .deepMoon))
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+            if Self.isBackSwipe(startX: value.startLocation.x, translation: value.translation) { goBack() }
+        })
+        .accessibilityAction(.escape) { goBack() }
         .tint(.deepMoon)
         .environment(\.skeletonActive, !showSources)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(Color.canvas, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .sheet(isPresented: $showSources) {
             let names = Dictionary(uniqueKeysWithValues: sources.map { ($0.source, $0.sourceName) })
             ChoicePanel(title: "视频源", close: { showSources = false }) {
@@ -138,10 +150,19 @@ struct SearchView: View {
         }
     }
 
+    static func isBackSwipe(startX: CGFloat, translation: CGSize) -> Bool {
+        startX <= 24 && translation.width >= 48 && translation.width > abs(translation.height) * 1.5
+    }
+
+    private func goBack() {
+        editing = false
+        dismiss()
+    }
+
     private var searchBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("输入片名", text: $keyword)
+            TextField("搜索电影、剧集、动漫或综艺", text: $keyword)
                 .focused($editing)
                 .frame(minHeight: 44)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -165,6 +186,21 @@ struct SearchView: View {
         submitted = keyword
         failure = nil
         request = UUID()
+    }
+
+    private var emptyHistory: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 58, weight: .regular))
+                .foregroundStyle(Color.deepMoon)
+                .padding(.bottom, 10)
+                .accessibilityHidden(true)
+            Text("暂无搜索历史").font(.title2.weight(.semibold))
+            Text("开始搜索你喜欢的内容吧").font(.subheadline).foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+        .padding()
+        .accessibilityElement(children: .combine)
     }
 
     private var historyList: some View {
@@ -200,11 +236,8 @@ struct SearchView: View {
 
     private var results: some View {
         VStack(spacing: 0) {
-            if submitted.isEmpty && !recent.isEmpty {
+            if submitted.isEmpty {
                 historyList
-            } else if submitted.isEmpty {
-                Label("搜索电影、剧集、动漫或综艺", systemImage: "magnifyingglass")
-                    .foregroundStyle(.secondary).padding(.top, 100)
             } else if loading || (completedRequest != request && failure == nil) {
                 HStack {
                     SkeletonView().frame(width: 84, height: 16)

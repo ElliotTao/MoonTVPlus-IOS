@@ -181,7 +181,34 @@ final class MoonAPITests: XCTestCase {
         XCTAssertTrue(next.isEmpty)
     }
 
-    func testDoubanImageRoutesAndCustomPrefix() throws {
+    func testRetiredDoubanRoutesOnlyResetAffectedSlots() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = """
+        {
+          "data": {
+            "primary": {"kind":"自定义代理","prefix":"https://proxy.example.org/"},
+            "backup": {"kind":"不使用备用","prefix":""}
+          },
+          "images": {
+            "primary": {"kind":"豆瓣官方 img3","prefix":""},
+            "backup": {"kind":"自定义代理","prefix":"https://proxy.example.org/"}
+          }
+        }
+        """
+        defaults.set(Data(old.utf8), forKey: "doubanSettings")
+        let settings = DoubanSettings.load(defaults: defaults)
+        XCTAssertEqual(settings.data.primary.kind, .direct)
+        XCTAssertEqual(settings.data.backup.kind, .off)
+        XCTAssertEqual(settings.images.primary.kind, .img3)
+        XCTAssertEqual(settings.images.backup.kind, .server)
+        let migrated = try XCTUnwrap(defaults.data(forKey: "doubanSettings"))
+        XCTAssertFalse(String(decoding: migrated, as: UTF8.self).contains("prefix"))
+        XCTAssertEqual(DoubanSettings.load(defaults: defaults), settings)
+    }
+
+    func testDoubanImageRoutesAndBuiltInProxy() throws {
         let site = try XCTUnwrap(URL(string: "https://tv.example.org"))
         let poster = try XCTUnwrap(URL(string: "https://img2.doubanio.com/a.jpg?a=1&b=2"))
         var routes = DoubanRoutes()
@@ -192,11 +219,11 @@ final class MoonAPITests: XCTestCase {
         XCTAssertEqual(routes.imageURLs(unrelated, server: site).first, unrelated)
         routes.backup = routes.primary
         XCTAssertEqual(routes.ordered.count, 1)
-        routes.primary = DoubanRoute(kind: .custom, prefix: "https://proxy.example.org/?url=")
+        routes.primary = DoubanRoute(kind: .zwei)
         let proxy = try XCTUnwrap(routes.primary.publicURL(poster))
-        let parts = URLComponents(url: proxy, resolvingAgainstBaseURL: false)
-        XCTAssertEqual(parts?.queryItems?.first?.value, poster.absoluteString)
-        XCTAssertFalse(DoubanRoute(kind: .custom, prefix: "http://proxy.example.org/").isValid)
+        XCTAssertEqual(proxy.host, "ciao-cors.is-an.org")
+        XCTAssertTrue(proxy.absoluteString.hasSuffix("a.jpg%3Fa%3D1%26b%3D2"))
+        XCTAssertNil(routes.primary.publicURL(unrelated))
     }
 
     func testDoubanRecommendationParameters() throws {

@@ -49,6 +49,9 @@ struct MoonBackButtonStyle: UIViewControllerRepresentable {
             while let parent = owner.parent, parent !== navigationController { owner = parent }
             let bar = navigationController.navigationBar
             let item = owner.navigationItem
+            if let index = navigationController.viewControllers.firstIndex(of: owner), index > 0 {
+                navigationController.viewControllers[index - 1].navigationItem.backButtonDisplayMode = .minimal
+            }
             let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
             let color = UIColor(tint).resolvedColor(with: traits)
             let mask = UIImage(systemName: "chevron.backward", withConfiguration:
@@ -98,6 +101,10 @@ enum LandscapeDirection: String, CaseIterable {
 struct MoonTVPlusApp: App {
     @StateObject private var api = MoonAPI()
     @AppStorage("theme") private var theme = Theme.system
+
+    init() {
+        PlaybackSpeed.migrateSavedRate()
+    }
 
     var body: some Scene {
         WindowGroup {
