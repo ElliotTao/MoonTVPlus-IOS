@@ -110,7 +110,6 @@ struct SettingsView: View {
                 }
             }
         }
-        .preferredColorScheme(theme.scheme)
         .tint(.moonControl)
     }
 

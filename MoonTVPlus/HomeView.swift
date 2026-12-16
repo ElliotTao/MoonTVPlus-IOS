@@ -112,7 +112,10 @@ struct HomeView: View {
         }
         .overlay(alignment: .bottom) { navigationBar }
         .background(Color.canvas.ignoresSafeArea())
-        .sheet(isPresented: $settings) { SettingsView() }
+        .sheet(isPresented: $settings) { [scheme] in
+            // Follow the presenting window even when the theme switches back to System.
+            SettingsView().preferredColorScheme(scheme)
+        }
         .alert("删除播放记录失败", isPresented: Binding(
             get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
         )) {
