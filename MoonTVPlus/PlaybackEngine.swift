@@ -55,6 +55,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     var castURL: URL? {
         plan?.castURL
     }
+    var castPlan: PlaybackPlan? { castURL == nil ? nil : plan }
     var pipActive: Bool { player?.pipController?.isPictureInPictureActive == true }
     private var avItem: AVPlayerItem? { (surface as? KSAVPlayerView)?.player.currentItem }
     private var subtitle: (any SubtitleInfo)?

@@ -86,7 +86,9 @@ struct PlayerScreen: View {
             .preferredColorScheme(theme.scheme)
             .statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
             .task(id: revision) { await play() }
-            .task(id: cast.device?.id) { await cast.observePosition() }
+            .task(id: phase == .active ? cast.device?.id : nil) {
+                if phase == .active { await cast.observePosition() }
+            }
             .task {
                 if choices.count <= 1 { await refreshSources() }
             }
@@ -137,6 +139,9 @@ struct PlayerScreen: View {
             }
             .onChange(of: cast.notice) { notice in
                 if let notice, panel != .cast, !closing { show(notice) }
+            }
+            .onChange(of: cast.paused) { paused in
+                if paused, !closing { save() }
             }
             .onChange(of: cast.device?.id) { device in
                 guard !closing else { return }
@@ -219,6 +224,10 @@ struct PlayerScreen: View {
                     VStack(spacing: 12) {
                         Image(systemName: "airplayvideo").font(.largeTitle).foregroundStyle(Color.moon)
                         Text("已投屏至 \(device.name)").font(.headline).lineLimit(1)
+                        if let mode = cast.mode {
+                            Text(mode.label).font(.subheadline)
+                                .foregroundStyle(mode == .fallback ? Color.orange : Color.secondary)
+                        }
                         Text("点击控制播放").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }

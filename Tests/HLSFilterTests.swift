@@ -122,11 +122,16 @@ final class HLSFilterTests: XCTestCase {
         request.httpMethod = "HEAD"
         let (empty, headers) = try await URLSession.shared.data(for: request)
         XCTAssertTrue(empty.isEmpty)
+        XCTAssertFalse(server.fetched)
+        XCTAssertEqual(CastStartup.decision(state: .playing, fetched: server.fetched, seconds: 3, elapsed: 11), .failed)
         XCTAssertEqual(headers.expectedContentLength, Int64(text.utf8.count))
         let (data, response) = try await URLSession.shared.data(from: url)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(response.mimeType, "application/vnd.apple.mpegurl")
         XCTAssertEqual(String(decoding: data, as: UTF8.self), text)
+        for _ in 0..<20 where !server.fetched { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(server.fetched)
+        XCTAssertEqual(CastStartup.decision(state: .playing, fetched: server.fetched, seconds: 3, elapsed: 3), .ready)
         withExtendedLifetime(server) {}
         let account = Account(server: URL(string: "https://tv.example")!, username: "", token: "demo")
         XCTAssertNil(PlaybackPlan(url: base, account: account).cookie)

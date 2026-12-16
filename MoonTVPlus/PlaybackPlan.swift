@@ -1,30 +1,60 @@
 import Foundation
 import Network
 
-// Serve only a single immutable playlist on a random loopback port. All media
-// still comes from its original URL. Never forward arbitrary requests.
+// Local playback and casting use separate listeners, each serving one immutable
+// playlist. Neither listener fetches segments or forwards arbitrary requests.
 final class PlaylistServer {
+    enum Audience {
+        case phone
+        case television(WiFiLAN, String)
+
+        func accepts(_ peer: NWEndpoint) -> Bool {
+            guard case .television(_, let tv) = self else { return true }
+            guard case .hostPort(let host, _) = peer, let expected = IPv4Address(tv) else { return false }
+            switch host {
+            case .ipv4(let ip): return ip.rawValue == expected.rawValue
+            case .ipv6(let ip): return ip.asIPv4?.rawValue == expected.rawValue
+            default: return false
+            }
+        }
+    }
+
+    let playlist: String
+    private let host: String
     private let listener: NWListener
     private let route = "/\(UUID().uuidString).m3u8"
     private let queue = DispatchQueue(label: "MoonTVPlus.playlist")
 
-    init(_ playlist: String) throws {
+    private var delivered = false
+    var fetched: Bool { queue.sync { delivered } }
+
+    init(_ playlist: String, audience: Audience = .phone) throws {
+        self.playlist = playlist
         let params = NWParameters.tcp
-        params.requiredInterfaceType = .loopback
+        switch audience {
+        case .phone:
+            host = "127.0.0.1"
+            params.requiredInterfaceType = .loopback
+        case .television(let lan, let tv):
+            guard lan.contains(tv) else { throw DiscoveryIssue.unavailable }
+            host = lan.host
+            params.requiredInterfaceType = .wifi
+            params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(lan.host), port: .any)
+        }
         listener = try NWListener(using: params, on: .any)
-        let route = self.route
         let queue = self.queue
         let content = Data(playlist.utf8)
-        listener.newConnectionHandler = { connection in
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self, audience.accepts(connection.endpoint) else { connection.cancel(); return }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 8) { connection.cancel() }
-            Self.receive(connection, route: route, content: content, pending: Data())
+            self.receive(connection, content: content, pending: Data())
         }
     }
 
-    private static func receive(_ connection: NWConnection, route: String, content: Data, pending: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, done, error in
-            guard let data, error == nil, pending.count + data.count <= 16384 else {
+    private func receive(_ connection: NWConnection, content: Data, pending: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, done, error in
+            guard let self, let data, error == nil, pending.count + data.count <= 16384 else {
                 connection.cancel()
                 return
             }
@@ -32,15 +62,18 @@ final class PlaylistServer {
             let request = String(decoding: buffer, as: UTF8.self)
             guard request.contains("\r\n\r\n") else {
                 if done { connection.cancel() }
-                else { receive(connection, route: route, content: content, pending: buffer) }
+                else { self.receive(connection, content: content, pending: buffer) }
                 return
             }
-            let head = request.hasPrefix("HEAD \(route) HTTP/")
-            guard head || request.hasPrefix("GET \(route) HTTP/") else { connection.cancel(); return }
+            let head = request.hasPrefix("HEAD \(self.route) HTTP/")
+            guard head || request.hasPrefix("GET \(self.route) HTTP/") else { connection.cancel(); return }
             var response = Data(("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n" +
                 "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: \(content.count)\r\n\r\n").utf8)
             if !head { response.append(content) }
-            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            connection.send(content: response, completion: .contentProcessed { [weak self] error in
+                if !head && error == nil { self?.delivered = true }
+                connection.cancel()
+            })
         }
     }
 
@@ -66,12 +99,13 @@ final class PlaylistServer {
         }
         for try await port in ports {
             try Task.checkCancellation()
-            return URL(string: "http://127.0.0.1:\(port)\(route)")!
+            return URL(string: "http://\(host):\(port)\(route)")!
         }
         throw CancellationError()
     }
 
-    deinit { listener.cancel() }
+    func stop() { listener.cancel() }
+    deinit { stop() }
 }
 
 struct PlaybackPlan {
@@ -102,10 +136,27 @@ struct PlaybackPlan {
     }
 
     var castURL: URL? {
-        guard cookie == nil, let host = original.host?.lowercased(),
-              !host.hasPrefix("127."), !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host),
-              original.user == nil, original.password == nil else { return nil }
+        guard cookie == nil, Self.shareable(original) else { return nil }
         return original
+    }
+
+    private static func shareable(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), !host.isEmpty,
+              !host.hasPrefix("127."), !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host),
+              url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    // Validate each segment off the main actor before sharing the list with a TV.
+    func playlistForCasting() async -> String? {
+        guard castURL != nil, let playlist = server?.playlist, !cuts.isEmpty else { return nil }
+        var hasSegment = false
+        for line in playlist.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+            guard !Task.isCancelled, let url = URL(string: String(line)), Self.shareable(url) else { return nil }
+            hasSegment = true
+        }
+        return hasSegment ? playlist : nil
     }
 
     func localTime(_ original: Double) -> Double {

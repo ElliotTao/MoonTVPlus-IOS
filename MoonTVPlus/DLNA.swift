@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 // SSDP replies are unicast to the same socket that sent M-SEARCH.
@@ -27,58 +26,6 @@ enum DLNADiscovery {
         }
         return nil
     }
-
-    static func locations() async throws -> Set<URL> {
-        let host = "239.255.255.250"
-        let fd = socket(AF_INET, SOCK_DGRAM, Int32(IPPROTO_UDP))
-        guard fd >= 0 else { throw URLError(.cannotConnectToHost) }
-        defer { Darwin.close(fd) }
-        var destination = sockaddr_in()
-        destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        destination.sin_family = sa_family_t(AF_INET)
-        destination.sin_port = UInt16(1900).bigEndian
-        destination.sin_addr.s_addr = inet_addr(host)
-        let query = [
-            "M-SEARCH * HTTP/1.1", "HOST: \(host):1900", "MAN: \"ssdp:discover\"",
-            "MX: 2", "ST: urn:schemas-upnp-org:device:MediaRenderer:1", "", ""
-        ].joined(separator: "\r\n")
-        let sent = withUnsafePointer(to: &destination) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { endpoint in
-                query.withCString { message in
-                    sendto(fd, message, query.utf8.count, 0, endpoint, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-        }
-        guard sent > 0 else {
-            throw AppError.message("无法搜索投屏设备，请检查本地网络访问权限及安装包的组播权限。")
-        }
-        var found = Set<URL>()
-        var buffer = [UInt8](repeating: 0, count: 8192)
-        let until = ProcessInfo.processInfo.systemUptime + 2.6
-        while ProcessInfo.processInfo.systemUptime < until && found.count < 24 {
-            try Task.checkCancellation()
-            var peer = sockaddr_in()
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let count = withUnsafeMutablePointer(to: &peer) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { endpoint in
-                    buffer.withUnsafeMutableBytes { data in
-                        recvfrom(fd, data.baseAddress, data.count, Int32(MSG_DONTWAIT), endpoint, &length)
-                    }
-                }
-            }
-            if count < 0 {
-                guard errno == EAGAIN || errno == EINTR else { throw URLError(.cannotConnectToHost) }
-                try await Task.sleep(nanoseconds: 60_000_000)
-                continue
-            }
-            let ip = UInt32(bigEndian: peer.sin_addr.s_addr)
-            let octets: [UInt32] = [ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255]
-            let sender = octets.map { String($0) }.joined(separator: ".")
-            let reply = String(decoding: buffer.prefix(count), as: UTF8.self)
-            if let url = location(reply, sender: sender) { found.insert(url) }
-        }
-        return found
-    }
 }
 
 private final class LocalRequests: NSObject, URLSessionTaskDelegate {
@@ -93,6 +40,7 @@ private final class LocalRequests: NSObject, URLSessionTaskDelegate {
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
+        config.allowsCellularAccess = false
         config.timeoutIntervalForResource = min(6, request.timeoutInterval)
         let session = URLSession(configuration: config, delegate: LocalRequests(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -143,6 +91,8 @@ private final class RendererDescription: NSObject, XMLParserDelegate {
 
 private final class TransportReply: NSObject, XMLParserDelegate {
     var time = ""
+    var state = ""
+    var status = ""
     var fault = false
     private var text = ""
 
@@ -156,18 +106,25 @@ private final class TransportReply: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?) {
-        if elementName == "RelTime" { time = text.trimmed }
+        switch elementName {
+        case "RelTime": time = text.trimmed
+        case "CurrentTransportState": state = text.trimmed.uppercased()
+        case "CurrentTransportStatus": status = text.trimmed.uppercased()
+        default: break
+        }
     }
 }
 
 struct DLNARenderer: Identifiable {
     let name: String
+    let descriptionURL: URL
     let endpoint: URL
     let service: String
     var id: URL { endpoint }
 
     static func load(_ url: URL) async throws -> Self {
-        let data = try await LocalRequests.send(URLRequest(url: url))
+        guard let host = url.host, DLNADiscovery.validEndpoint(url, host: host) else { throw URLError(.badURL) }
+        let data = try await LocalRequests.send(URLRequest(url: url, timeoutInterval: 3))
         return try parse(data, at: url)
     }
 
@@ -183,11 +140,12 @@ struct DLNARenderer: Identifiable {
         let base = description.base.isEmpty ? url : (URL(string: description.base) ?? url)
         guard let endpoint = URL(string: service.path, relativeTo: base)?.absoluteURL,
               DLNADiscovery.validEndpoint(endpoint, host: host) else { throw URLError(.badURL) }
-        return Self(name: description.name.isEmpty ? host : description.name, endpoint: endpoint, service: service.type)
+        return Self(name: description.name.isEmpty ? host : description.name, descriptionURL: url,
+                    endpoint: endpoint, service: service.type)
     }
 
     enum Command {
-        case set(URL), play, pause, stop, seek(Double), position
+        case set(URL), play, pause, stop, seek(Double), position, transport
 
         var action: String {
             switch self {
@@ -197,6 +155,7 @@ struct DLNARenderer: Identifiable {
             case .stop: return "Stop"
             case .seek: return "Seek"
             case .position: return "GetPositionInfo"
+            case .transport: return "GetTransportInfo"
             }
         }
 
@@ -207,7 +166,7 @@ struct DLNARenderer: Identifiable {
                     .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
                 return "<CurrentURI>\(escaped)</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"
             case .play: return "<Speed>1</Speed>"
-            case .pause, .stop, .position: return ""
+            case .pause, .stop, .position, .transport: return ""
             case .seek(let seconds):
                 let s = Int(max(0, min(seconds, 3599999)))
                 let position = String(format: "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
@@ -225,7 +184,10 @@ struct DLNARenderer: Identifiable {
         </s:Envelope>
         """
         var request = URLRequest(url: endpoint)
-        if case .position = command { request.timeoutInterval = 2 }
+        switch command {
+        case .position, .transport: request.timeoutInterval = 2
+        default: break
+        }
         request.httpMethod = "POST"
         request.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
         request.setValue("\"\(service)#\(action)\"", forHTTPHeaderField: "SOAPACTION")
@@ -233,10 +195,10 @@ struct DLNARenderer: Identifiable {
         return request
     }
 
-    static func parseReply(_ data: Data) throws -> Double? {
+    private static func decode(_ data: Data) throws -> TransportReply {
         // Some renderers acknowledge transport commands with an empty HTTP 200.
-        guard !data.isEmpty else { return nil }
         let reply = TransportReply()
+        guard !data.isEmpty else { return reply }
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
@@ -244,7 +206,32 @@ struct DLNARenderer: Identifiable {
         guard parser.parse(), !reply.fault else {
             throw AppError.message("电视未能执行播放指令，请检查片源格式和设备支持情况。")
         }
-        let fields = reply.time.split(separator: ":", omittingEmptySubsequences: false)
+        return reply
+    }
+
+    enum State { case playing, paused, stopped, loading, failed, unknown, unreachable }
+
+    static func parseState(_ data: Data) throws -> State {
+        let reply = try decode(data)
+        if reply.status == "ERROR_OCCURRED" { return .failed }
+        switch reply.state {
+        case "PLAYING": return .playing
+        case "PAUSED_PLAYBACK": return .paused
+        case "TRANSITIONING": return .loading
+        case "STOPPED", "NO_MEDIA_PRESENT": return .stopped
+        default: return .unknown
+        }
+    }
+
+    func transportState() async throws -> State {
+        try Task.checkCancellation()
+        let data = try await LocalRequests.send(request(.transport))
+        try Task.checkCancellation()
+        return try Self.parseState(data)
+    }
+
+    static func parseReply(_ data: Data) throws -> Double? {
+        let fields = try decode(data).time.split(separator: ":", omittingEmptySubsequences: false)
         guard fields.count == 3, let hours = Int(fields[0]), (0...999).contains(hours),
               let minutes = Int(fields[1]), (0..<60).contains(minutes),
               let seconds = Double(fields[2]), seconds >= 0, seconds < 60 else { return nil }
