@@ -44,6 +44,8 @@ struct ChoiceGrid<Value: Hashable>: View {
     var detail: ((Value) -> String)?
     var minimum: CGFloat = 96
     var message: String?
+    var deepAccent = false
+    var loading = false
     let select: (Value) -> Void
 
     var body: some View {
@@ -61,14 +63,20 @@ struct ChoiceGrid<Value: Hashable>: View {
                                 if let detail { Text(detail(value)).font(.caption).opacity(0.8) }
                             }
                             .multilineTextAlignment(.center)
-                            .foregroundStyle(active ? Color.onMoon : Color.primary)
+                            .foregroundStyle(active ? (deepAccent ? Color.onDeepMoon : Color.onMoon) : Color.primary)
                             .padding(.horizontal, 8).padding(.vertical, 8)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(active ? Color.moon : Color.panel, in: RoundedRectangle(cornerRadius: 12))
+                            .background(active ? (deepAccent ? Color.deepMoon : Color.moon) : Color.panel,
+                                        in: RoundedRectangle(cornerRadius: 12))
                             .contentShape(Rectangle())
                         }
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .id(value)
+                    }
+                    if loading {
+                        ForEach(0..<(options.isEmpty ? 6 : 2), id: \.self) { _ in
+                            SkeletonView(radius: 12).frame(height: 44)
+                        }
                     }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 16)
@@ -80,6 +88,7 @@ struct ChoiceGrid<Value: Hashable>: View {
 
 struct SettingChoice<Value: Hashable>: View {
     let title: String
+    let icon: String
     @Binding var selection: Value
     let options: [Value]
     let label: (Value) -> String
@@ -88,17 +97,17 @@ struct SettingChoice<Value: Hashable>: View {
     var body: some View {
         Button { presented = true } label: {
             HStack {
-                Text(title).foregroundStyle(.primary)
+                SettingLabel(title: title, icon: icon)
                 Spacer()
                 Text(label(selection)).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                 Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
             }
-            .contentShape(Rectangle())
+            .frame(minHeight: 52).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $presented) {
             ChoicePanel(title: title, close: { presented = false }) {
-                ChoiceGrid(options: options, selected: selection, label: label) { value in
+                ChoiceGrid(options: options, selected: selection, label: label, deepAccent: true) { value in
                     selection = value
                     presented = false
                 }

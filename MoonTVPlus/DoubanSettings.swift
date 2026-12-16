@@ -87,35 +87,40 @@ struct DoubanSettingsView: View {
     @Binding var settings: DoubanSettings
 
     var body: some View {
-        Form {
-            Section {
+        SettingsList {
+            SettingsCard(title: "豆瓣数据", footer: "用于首页、分类和影片资料。主线路失败时自动尝试备用线路。") {
                 picker("主线路", $settings.data.primary, extra: .zwei)
+                Divider().padding(.leading, 34)
                 picker("备用线路", $settings.data.backup, extra: .zwei, backup: true)
-            } header: { Text("豆瓣数据") } footer: {
-                Text("用于首页、分类和影片资料。主线路失败时自动尝试备用线路。")
             }
-            Section {
+            SettingsCard(title: "豆瓣图片", footer: "仅影响豆瓣海报。选择第三方线路后，该服务会收到对应的豆瓣请求。") {
                 picker("主线路", $settings.images.primary, extra: .img3)
+                Divider().padding(.leading, 34)
                 picker("备用线路", $settings.images.backup, extra: .img3, backup: true)
-            } header: { Text("豆瓣图片") } footer: {
-                Text("仅影响豆瓣海报。选择第三方线路后，该服务会收到对应的豆瓣请求。")
             }
-            Button("恢复默认线路") { settings = DoubanSettings() }
+            SettingsCard {
+                Button { settings = DoubanSettings() } label: {
+                    Label("恢复默认线路", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
+                }
+            }
         }
         .navigationTitle("豆瓣数据与图片").navigationBarTitleDisplayMode(.inline)
-        .background(MoonBackButtonStyle())
+        .background(MoonBackButtonStyle(tint: .deepMoon))
     }
 
     @ViewBuilder private func picker(_ title: String, _ route: Binding<DoubanRoute>,
                                      extra: DoubanRoute.Kind, backup: Bool = false) -> some View {
         let options: [DoubanRoute.Kind] = [.direct, .server, .tencent, .ali, extra, .custom]
-        SettingChoice(title: title, selection: route.kind, options: backup ? options + [.off] : options,
-                      label: \.rawValue)
+        SettingChoice(title: title, icon: backup ? "arrow.triangle.branch" : "network",
+                      selection: route.kind, options: backup ? options + [.off] : options, label: \.rawValue)
         if route.wrappedValue.kind == .custom {
             TextField("https://example.com/proxy?url=", text: route.prefix)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .padding(12).background(Color.canvas, in: RoundedRectangle(cornerRadius: 10))
             Text(route.wrappedValue.isValid ? "会在地址末尾追加编码后的豆瓣网址。" : "请填写含路径或查询参数的 HTTPS 代理前缀。")
                 .font(.caption).foregroundStyle(route.wrappedValue.isValid ? Color.secondary : Color.orange)
+                .padding(.top, 6).padding(.bottom, 12)
         }
     }
 }

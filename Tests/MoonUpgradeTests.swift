@@ -51,6 +51,46 @@ final class MoonUpgradeTests: XCTestCase {
     }
 
     @MainActor
+    func testFeaturedCarouselOnlyTakesClearlyHorizontalPans() {
+        XCTAssertFalse(FeaturedCarousel.horizontal(.zero))
+        XCTAssertFalse(FeaturedCarousel.horizontal(CGPoint(x: 0, y: -20)))
+        XCTAssertFalse(FeaturedCarousel.horizontal(CGPoint(x: -11, y: 10)))
+        XCTAssertFalse(FeaturedCarousel.horizontal(CGPoint(x: 12, y: -10)))
+        XCTAssertTrue(FeaturedCarousel.horizontal(CGPoint(x: 13, y: 10)))
+        XCTAssertTrue(FeaturedCarousel.horizontal(CGPoint(x: -13, y: -10)))
+        XCTAssertTrue(FeaturedCarousel.horizontal(CGPoint(x: -1, y: 0)))
+    }
+
+    @MainActor
+    func testFeaturedCarouselOnlyHostsCurrentAndImmediateNeighbors() {
+        XCTAssertEqual(FeaturedCarousel.slots(around: 0, count: 0), [])
+        XCTAssertEqual(FeaturedCarousel.slots(around: 0, count: 1), [0])
+        XCTAssertEqual(FeaturedCarousel.slots(around: 0, count: 2), [1, 0, 1])
+        XCTAssertEqual(FeaturedCarousel.slots(around: 1, count: 2), [0, 1, 0])
+        XCTAssertEqual(FeaturedCarousel.slots(around: 4, count: 5), [3, 4, 0])
+        for count in 2...5 {
+            for index in -10...10 {
+                let slots = FeaturedCarousel.slots(around: index, count: count)
+                let next = FeaturedCarousel.slots(around: slots[2], count: count)
+                let previous = FeaturedCarousel.slots(around: slots[0], count: count)
+                XCTAssertEqual(next[0], slots[1])
+                XCTAssertEqual(previous[2], slots[1])
+                XCTAssertEqual(next[1], slots[2])
+                XCTAssertEqual(previous[1], slots[0])
+            }
+        }
+    }
+
+    func testLibrarySkeletonOnlyReplacesMissingContent() {
+        XCTAssertEqual(LibraryContentState(hasContent: false, synced: nil), .loading)
+        XCTAssertEqual(LibraryContentState(hasContent: false, synced: true), .empty)
+        XCTAssertEqual(LibraryContentState(hasContent: false, synced: false), .failed)
+        XCTAssertEqual(LibraryContentState(hasContent: true, synced: nil), .content)
+        XCTAssertEqual(LibraryContentState(hasContent: true, synced: true), .content)
+        XCTAssertEqual(LibraryContentState(hasContent: true, synced: false), .content)
+    }
+
+    @MainActor
     func testFeaturedCarouselWrapsInBothDirections() {
         XCTAssertEqual(FeaturedCarousel.index(-2, count: 5), 3)
         XCTAssertEqual(FeaturedCarousel.index(-1, count: 5), 4)

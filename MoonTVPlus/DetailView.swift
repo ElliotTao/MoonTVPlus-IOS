@@ -5,11 +5,11 @@ struct DetailView: View {
     @EnvironmentObject private var api: MoonAPI
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var library: Library
-    @AppStorage("speedTimeout") private var timeout = 4
     @State private var sources = [Video]()
     @State private var selected: Video?
     @State private var video: Video?
-    @State private var credits = Credits()
+    @State private var credits: Credits?
+    @State private var discovering = true
     @State private var failure: String?
     @State private var message: String?
     @State private var index = 0
@@ -32,15 +32,18 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 22) {
                 summary
                 if !sources.isEmpty { selector }
+                else if discovering && failure == nil { sourceSkeleton }
                 if let failure {
                     RetryView(message: failure) {
+                        self.failure = nil
                         if selected == nil { reload = UUID() } else { loadID = UUID() }
                     }.frame(maxWidth: .infinity)
                     Button("搜索其他片源") { router.pages.append(.search(film.title)) }
                 } else if let video {
                     episodes(video)
-                } else { ProgressView().frame(maxWidth: .infinity) }
-                CreditsView(info: details)
+                } else { episodeSkeleton }
+                if !details.empty { CreditsView(info: details) }
+                else if credits == nil { CreditsSkeleton() }
             }
             .padding(20).frame(maxWidth: 850)
             .background(ScrollTarget(enabled: router.action == nil))
@@ -54,6 +57,7 @@ struct DetailView: View {
             await info
         }
         .background(Color.canvas.ignoresSafeArea())
+        .environment(\.skeletonActive, !showPoster && !showSources && router.action == nil && router.playback == nil)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -94,7 +98,8 @@ struct DetailView: View {
     }
 
     private var details: Credits {
-        var info = Credits(video)
+        var info = Credits(video ?? film.first)
+        guard let credits else { return info }
         if !credits.director.isEmpty { info.director = credits.director }
         if !credits.cast.isEmpty { info.cast = credits.cast }
         if !credits.intro.isEmpty { info.intro = credits.intro }
@@ -122,6 +127,25 @@ struct DetailView: View {
         }
     }
 
+    private var sourceSkeleton: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("视频源").font(.headline)
+            HStack {
+                ForEach(0..<3, id: \.self) { _ in SkeletonView(radius: 18).frame(height: 36) }
+            }
+            SkeletonView().frame(width: 144, height: 14).frame(height: 36)
+        }
+    }
+
+    private var episodeSkeleton: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("选集").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 8)], spacing: 8) {
+                ForEach(0..<10, id: \.self) { _ in SkeletonView(radius: 14).frame(height: 44) }
+            }
+        }
+    }
+
     private var selector: some View {
         VStack(spacing: 10) {
             HStack {
@@ -137,6 +161,7 @@ struct DetailView: View {
                         ForEach(sources) { source in
                             Button { choose(source) } label: { Text(source.sourceName).pill(selected?.id == source.id) }.id(source.id)
                         }
+                        if discovering { SkeletonView(radius: 18).frame(width: 92, height: 36) }
                     }.background(ScrollTarget(enabled: false))
                 }
                 .onChange(of: selected?.id) { value in
@@ -149,7 +174,10 @@ struct DetailView: View {
                     if let speed = result.speed { Text(speed).foregroundStyle(Color.moonText) }
                     if let latency = result.latency { Text(latency) }
                     if result.quality == nil && result.speed == nil && result.latency == nil { Text("暂无测速数据") }
-                } else if video != nil { ProgressView().controlSize(.small); Text("正在测速…") }
+                } else if failure == nil {
+                    SkeletonView().frame(width: 96, height: 14)
+                    if video != nil { Text("正在测速…") }
+                }
                 Spacer()
                 Button {
                     if let video { probes[video.key] = nil; probeID = UUID() }
@@ -162,7 +190,7 @@ struct DetailView: View {
     private var sourceList: some View {
         ChoicePanel(title: "全部视频源", close: { showSources = false }) {
             ChoiceGrid(options: sources, selected: selected, label: \.sourceName, detail: sourceSummary,
-                       minimum: 148) { source in
+                       minimum: 148, loading: discovering) { source in
                 choose(source)
                 showSources = false
             }
@@ -205,13 +233,16 @@ struct DetailView: View {
         let id = UUID()
         creditsID = id
         let info = await api.credits(for: film)
-        if !Task.isCancelled, creditsID == id { credits = info }
+        if !Task.isCancelled, creditsID == id, credits == nil || !info.empty { credits = info }
     }
 
     private func discover(refreshing: Bool = false) async {
         guard refreshing || sources.isEmpty else { return }
         let id = UUID()
         discoveryID = id
+        discovering = true
+        if sources.isEmpty { failure = nil }
+        defer { if discoveryID == id { discovering = false } }
         if refreshing {
             let current = selected
             do {
@@ -227,7 +258,6 @@ struct DetailView: View {
             }
             return
         }
-        failure = nil
         var found = film.sources
         let last = library.history(film)
         if let known = last?.film.first ?? film.first {
@@ -288,7 +318,7 @@ struct DetailView: View {
     private func probe() async {
         guard let video, probes[video.key] == nil, let account = api.account else { return }
         let id = probeID
-        let value = await SourceProbe.run(video, index: index, account: account, timeout: timeout)
+        let value = await SourceProbe.run(video, index: index, account: account)
         if !Task.isCancelled && id == probeID { probes[video.key] = value }
     }
 }

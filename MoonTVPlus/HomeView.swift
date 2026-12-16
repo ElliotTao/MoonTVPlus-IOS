@@ -22,13 +22,18 @@ struct MoonRoot: View {
                     }
             }
             .disabled(router.action != nil || router.preparing)
-            .accessibilityHidden(router.action != nil)
+            .accessibilityHidden(router.action != nil || router.preparing)
             if let item = router.action { ActionPanel(item: item).zIndex(2) }
             if router.preparing {
-                VStack(spacing: 16) {
-                    ProgressView("正在获取片源")
-                    Button("取消") { router.cancel() }
-                }.padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                ZStack {
+                    Color.black.opacity(0.38).ignoresSafeArea().contentShape(Rectangle())
+                    VStack(spacing: 16) {
+                        ProgressView("正在获取片源")
+                        Button("取消") { router.cancel() }
+                    }.padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                }
+                .accessibilityAddTraits(.isModal)
+                .zIndex(3)
             }
         }
         .fullScreenCover(item: $router.playback) { request in
@@ -122,6 +127,7 @@ struct HomeView: View {
     private func list(_ page: Channel, index: Int) -> some View {
         let active = channel == page && (channel != .home || sub == index)
         let visible = active && router.pages.isEmpty && router.action == nil && router.playback == nil
+            && !settings && !router.preparing
         return ScrollViewReader { proxy in
             Group {
                 if page != .home {
@@ -132,8 +138,12 @@ struct HomeView: View {
                     history(active: visible)
                 } else {
                     ChannelList(active: visible) {
-                        if library.favorites.isEmpty { empty("还没有收藏", "heart") }
-                        else { FilmGrid(films: library.favorites.map(\.film)).padding(.horizontal) }
+                        switch library.favoriteState {
+                        case .loading: FilmGridSkeleton().padding(.horizontal)
+                        case .failed: libraryRetry
+                        case .empty: empty("还没有收藏", "heart")
+                        case .content: FilmGrid(films: library.favorites.map(\.film)).padding(.horizontal)
+                        }
                     }
                     .refreshable { await library.refresh() }
                 }
@@ -142,6 +152,7 @@ struct HomeView: View {
                 if active { withAnimation { proxy.scrollTo("start", anchor: .top) } }
             }
         }
+        .environment(\.skeletonActive, visible)
         .opacity(active ? 1 : 0).allowsHitTesting(active).accessibilityHidden(!active)
         .zIndex(active ? 1 : 0)
     }
@@ -153,16 +164,29 @@ struct HomeView: View {
         }.foregroundStyle(.secondary).padding(.top, 100)
     }
 
+    private var libraryRetry: some View {
+        RetryView(message: "暂时无法同步，请稍后重试") { Task { await library.refresh() } }
+    }
+
     private func history(active: Bool) -> some View {
         let records = library.records
         return List {
             Color.clear.frame(height: 5).id("start")
                 .background(ScrollTarget(enabled: active))
                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
-            if records.isEmpty {
-                empty("还没有播放记录", "clock")
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+            if library.historyState == .loading {
+                ForEach(0..<5, id: \.self) { _ in
+                    HistorySkeleton()
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                }
+            } else if records.isEmpty {
+                Group {
+                    if library.historyState == .failed { libraryRetry }
+                    else { empty("还没有播放记录", "clock") }
+                }
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
             ForEach(records) { item in
                 CoverLink(film: item.film, resume: true) {
@@ -356,20 +380,26 @@ struct Highlights: View {
     }
 
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            if !featured.isEmpty { FeaturedCarousel(films: featured, active: active).id(featured.map(\.id)) }
-            else {
-                Group {
-                    if categories.allSatisfy({ errors[$0] != nil || shelves[$0] != nil }) {
-                        RetryView(message: "暂时无法加载推荐海报") { Task { await reload() } }
-                    } else { ProgressView("正在加载推荐") }
-                }
-                .frame(maxWidth: .infinity, minHeight: 248)
-                .background(Color.panel, in: RoundedRectangle(cornerRadius: 24)).padding(.horizontal)
-            }
-            if !library.records.isEmpty {
+        let posters = featured
+        let records = library.records
+        return VStack(alignment: .leading, spacing: 24) {
+            if !posters.isEmpty { FeaturedCarousel(films: posters, active: active).id(posters.map(\.id)) }
+            else if categories.allSatisfy({ errors[$0] != nil || shelves[$0] != nil }) {
+                RetryView(message: "暂时无法加载推荐海报") { Task { await reload() } }
+                    .frame(maxWidth: .infinity, minHeight: 248)
+                    .background(Color.panel, in: RoundedRectangle(cornerRadius: 24)).padding(.horizontal)
+            } else { FeaturedSkeleton() }
+            if library.historyState == .loading {
                 shelf("继续观看", more: { sub = 1 }) {
-                    ForEach(library.records.prefix(12)) { item in
+                    ForEach(0..<5, id: \.self) { _ in FilmSkeleton(resume: true).frame(width: 178) }
+                }
+            } else if library.historyState == .failed {
+                shelf("继续观看", more: { sub = 1 }) {
+                    RetryView(message: "暂时无法加载播放记录") { Task { await library.refresh() } }
+                }
+            } else if !records.isEmpty {
+                shelf("继续观看", more: { sub = 1 }) {
+                    ForEach(records.prefix(12)) { item in
                         CoverLink(film: item.film, resume: true, compactOnly: true) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Artwork(path: item.film.poster).frame(width: 178, height: 104)
@@ -389,7 +419,9 @@ struct Highlights: View {
                     if let films = shelves[section] {
                         if films.isEmpty { Text("暂无内容").foregroundStyle(.secondary) }
                         ForEach(films) { film in FilmTile(film: film).frame(width: 112) }
-                    } else if errors[section] == nil { ProgressView().frame(width: 112, height: 168) }
+                    } else if errors[section] == nil {
+                        ForEach(0..<8, id: \.self) { _ in FilmSkeleton().frame(width: 112) }
+                    }
                     if let error = errors[section] {
                         RetryView(message: error) { Task { await load(section) } }.frame(width: 260)
                     }
@@ -432,105 +464,6 @@ struct Highlights: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) { content() }.padding(.horizontal).background(ScrollTarget(enabled: false))
             }
-        }
-    }
-}
-
-struct FeaturedCarousel: View {
-    let films: [Film]
-    let active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var page = 0
-    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.28)))
-    private var drag: CGFloat = 0
-
-    static func index(_ page: Int, count: Int) -> Int {
-        guard count > 1 else { return 0 }
-        return (page % count + count) % count
-    }
-
-    nonisolated static func distance(_ position: CGFloat, count: Int) -> CGFloat {
-        count > 1 ? position.remainder(dividingBy: CGFloat(count)) : 0
-    }
-
-    // Wrap every frame of the animation so that only offscreen posters change sides.
-    struct PageOffset: GeometryEffect {
-        var position: CGFloat
-        let count: Int
-
-        var animatableData: CGFloat {
-            get { position }
-            set { position = newValue }
-        }
-
-        nonisolated func effectValue(size: CGSize) -> ProjectionTransform {
-            let distance = FeaturedCarousel.distance(position, count: count)
-            return ProjectionTransform(CGAffineTransform(translationX: distance * size.width, y: 0))
-        }
-    }
-
-    var body: some View {
-        let count = films.count
-        let current = Self.index(page, count: count)
-        GeometryReader { box in
-            ZStack {
-                ForEach(films.indices, id: \.self) { i in
-                    poster(films[i])
-                        .frame(width: box.size.width, height: box.size.height)
-                        .modifier(PageOffset(position: CGFloat(i - page) + drag, count: count))
-                        .allowsHitTesting(i == current)
-                        .accessibilityHidden(i != current)
-                }
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(swipe(width: max(1, box.size.width)), including: count > 1 ? .all : .subviews)
-        }
-        .frame(height: 248).clipped()
-        .overlay(alignment: .bottom) {
-            if count > 1 {
-                PageDots(count: count, page: Binding(get: { current }, set: { target in
-                    page += Int(Self.distance(CGFloat(target - current), count: count))
-                }), onPoster: true)
-                .frame(width: CGFloat(count * 18)).padding(.bottom, 8)
-            }
-        }
-        .task(id: active && drag == 0 ? page : nil) {
-            guard active, count > 1, drag == 0 else { return }
-            do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
-            guard !Task.isCancelled, drag == 0 else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { page += 1 }
-        }
-    }
-
-    private func swipe(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .global)
-            .updating($drag) { value, offset, _ in
-                let delta = value.translation
-                guard abs(delta.width) > abs(delta.height) else { return }
-                offset = min(1, max(-1, delta.width / width))
-            }
-            .onEnded { value in
-                let delta = value.translation
-                guard abs(delta.width) > abs(delta.height) else { return }
-                let projected = value.predictedEndTranslation.width / width
-                guard abs(projected) > 0.35 else { return }
-                withAnimation(.easeOut(duration: 0.28)) { page += projected < 0 ? 1 : -1 }
-            }
-    }
-
-    private func poster(_ film: Film) -> some View {
-        CoverLink(film: film, allowsLongPress: false) {
-            ZStack(alignment: .bottomLeading) {
-                Artwork(path: film.poster).blur(radius: 18).scaleEffect(1.22)
-                HStack { Spacer(); Poster(film: film).frame(width: 150).rotationEffect(.degrees(7)).offset(x: -18, y: -12) }
-                LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(film.title).font(.title.bold()).lineLimit(2)
-                    Text([film.year, film.rate.isEmpty ? "" : "豆瓣 " + film.rate].filter { !$0.isEmpty }.joined(separator: "   ·   "))
-                        .font(.subheadline)
-                }.foregroundStyle(.white).padding(20).padding(.bottom, 20)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 16)
         }
     }
 }

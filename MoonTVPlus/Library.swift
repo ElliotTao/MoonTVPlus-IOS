@@ -95,6 +95,16 @@ struct SavedFilm: Identifiable {
     var film: Film { Film(Video(key: id, entry: entry)) }
 }
 
+enum LibraryContentState: Equatable {
+    case loading, content, empty, failed
+
+    init(hasContent: Bool, synced: Bool?) {
+        if hasContent { self = .content }
+        else if let synced { self = synced ? .empty : .failed }
+        else { self = .loading }
+    }
+}
+
 private struct Snapshot: Codable {
     var history = [String: WatchEntry]()
     var favorites = [String: WatchEntry]()
@@ -118,6 +128,8 @@ final class Library: ObservableObject {
     let scope: String
     private var storageKey: String { "library." + scope }
     @Published private var state = Snapshot()
+    @Published private var historySynced: Bool?
+    @Published private var favoritesSynced: Bool?
     @Published var notice: String?
     private var uploading = Set<String>()
     private var removing = Set<String>()
@@ -149,6 +161,15 @@ final class Library: ObservableObject {
 
     var records: [SavedFilm] { list(state.history) }
     var favorites: [SavedFilm] { list(state.favorites) }
+    var historyState: LibraryContentState {
+        LibraryContentState(hasContent: hasItems(state.history), synced: historySynced)
+    }
+    var favoriteState: LibraryContentState {
+        LibraryContentState(hasContent: hasItems(state.favorites), synced: favoritesSynced)
+    }
+    private func hasItems(_ entries: [String: WatchEntry]) -> Bool {
+        entries.contains { $0.key.contains("+") && $0.value.origin != "live" }
+    }
 
     private func match(_ film: Film, in entries: [String: WatchEntry]) -> SavedFilm? {
         if let key = film.first?.key, let entry = entries[key] { return SavedFilm(id: key, entry: entry) }
@@ -163,12 +184,21 @@ final class Library: ObservableObject {
         guard !refreshing, api.account?.scope == scope else { return }
         refreshing = true
         defer { refreshing = false }
+        if historySynced == false { historySynced = nil }
+        if favoritesSynced == false { favoritesSynced = nil }
         let start = revision
         async let history = try? api.get("playrecords", as: [String: OptionalItem<WatchEntry>].self)
         async let favorites = try? api.get("favorites", as: [String: OptionalItem<WatchEntry>].self)
         async let skips = try? api.get("skipconfigs", as: [String: OptionalItem<SkipSettings>].self)
         let (h, f, s) = await (history, favorites, skips)
-        guard !Task.isCancelled, api.account?.scope == scope else { return }
+        guard api.account?.scope == scope else { return }
+        guard !Task.isCancelled else {
+            if historySynced == nil { historySynced = false }
+            if favoritesSynced == nil { favoritesSynced = false }
+            return
+        }
+        historySynced = h != nil
+        favoritesSynced = f != nil
         if start == revision {
             if let h {
                 var remote = h.compactMapValues(\.value)

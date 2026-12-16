@@ -105,6 +105,7 @@ struct CastPanel: View {
     @State private var search = UUID()
     @State private var searching = false
     @State private var devices = [DLNARenderer]()
+    @State private var verified = Set<URL>()
     @State private var error: String?
 
     var body: some View {
@@ -148,10 +149,21 @@ struct CastPanel: View {
             HStack {
                 Text("同一 Wi-Fi 下的 DLNA 设备").font(.subheadline.weight(.medium))
                 Spacer()
-                if searching { ProgressView() }
+                if searching && !cast.busy && !devices.isEmpty { ProgressView() }
                 Button { search = UUID() } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
                 }.accessibilityLabel("重新搜索电视")
+            }
+            if searching && !cast.busy && devices.isEmpty {
+                ForEach(0..<3, id: \.self) { _ in
+                    HStack(spacing: 12) {
+                        SkeletonView().frame(width: 26, height: 20)
+                        VStack(alignment: .leading, spacing: 6) {
+                            SkeletonView().frame(height: 16).padding(.trailing, 36)
+                            SkeletonView().frame(height: 12).padding(.trailing, 86)
+                        }
+                    }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+                }
             }
             ForEach(devices) { tv in
                 Button { cast.start(on: tv, engine: engine) } label: {
@@ -165,6 +177,7 @@ struct CastPanel: View {
                         Image(systemName: "play.fill")
                     }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
                 }
+                .disabled(!verified.contains(tv.id))
             }
             if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
         }
@@ -173,10 +186,16 @@ struct CastPanel: View {
 
     private func discover() async {
         let id = search
-        devices = []
+        // Keep the previous rows in place but only allow devices confirmed on this network.
+        verified.removeAll()
         searching = true
         error = nil
-        defer { if search == id { searching = false } }
+        defer {
+            if search == id && !Task.isCancelled {
+                devices.removeAll { !verified.contains($0.id) }
+                searching = false
+            }
+        }
         do {
             let locations = try await DLNADiscovery.locations()
             try Task.checkCancellation()
@@ -186,10 +205,14 @@ struct CastPanel: View {
                 }
                 for await item in group {
                     guard !Task.isCancelled, search == id else { group.cancelAll(); return }
-                    if let item, !devices.contains(where: { $0.id == item.id }) { devices.append(item) }
+                    guard let item else { continue }
+                    if let index = devices.firstIndex(where: { $0.id == item.id }) {
+                        devices[index] = item
+                    } else { devices.append(item) }
+                    verified.insert(item.id)
                 }
             }
-            guard !Task.isCancelled, search == id, devices.isEmpty else { return }
+            guard !Task.isCancelled, search == id, verified.isEmpty else { return }
             error = "未找到可投屏设备。请确认已允许本地网络访问、电视和手机连接同一网络，并已开启 DLNA。"
         } catch {
             if !Task.isCancelled, search == id { self.error = error.localizedDescription }

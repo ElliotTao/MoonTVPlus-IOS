@@ -1,6 +1,7 @@
 import SwiftUI
 import CryptoKit
 import ImageIO
+import CoreImage
 
 actor ArtworkCache {
     static let shared = ArtworkCache()
@@ -125,6 +126,27 @@ actor ArtworkCache {
     }
 }
 
+// Use the decoded poster as a weak key so the backdrop expires with its source.
+// Filtering runs off the main actor and doesn't block the disk/download cache.
+private actor FeaturedBackdrops {
+    static let shared = FeaturedBackdrops()
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
+    private let images = NSMapTable<UIImage, UIImage>.weakToStrongObjects()
+
+    func backdrop(for poster: UIImage) -> UIImage? {
+        if let cached = images.object(forKey: poster) { return cached }
+        guard !Task.isCancelled, let cg = poster.cgImage else { return nil }
+        let scale = min(1, 192 / CGFloat(max(cg.width, cg.height)))
+        let thumbnail = CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let blurred = thumbnail.clampedToExtent()
+            .applyingGaussianBlur(sigma: max(2, Double(thumbnail.extent.width) * 0.045))
+        guard let result = context.createCGImage(blurred, from: thumbnail.extent.integral) else { return nil }
+        let image = UIImage(cgImage: result)
+        images.setObject(image, forKey: poster)
+        return image
+    }
+}
+
 struct Artwork: View {
     private struct Request: Hashable {
         let path: String
@@ -132,27 +154,60 @@ struct Artwork: View {
     }
     let path: String
     var fit = false
+    var featured = false
     @EnvironmentObject private var api: MoonAPI
-    @State private var image: UIImage?
+    private struct Result {
+        let path: String
+        let image: UIImage?
+        let backdrop: UIImage?
+    }
+    @State private var loaded: Result?
+    private var current: Result? { loaded?.path == path ? loaded : nil }
+    private var pending: Bool { current == nil && !path.trimmed.isEmpty && api.account != nil }
+
+    @ViewBuilder private var cover: some View {
+        if let image = current?.image {
+            Image(uiImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+        } else if pending {
+            SkeletonView(radius: 0)
+        } else {
+            Image(systemName: "film").font(.title2).foregroundStyle(.secondary)
+        }
+    }
 
     var body: some View {
         GeometryReader { box in
             ZStack {
                 Color.panel
-                if let image {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+                if featured {
+                    if let backdrop = current?.backdrop {
+                        Image(uiImage: backdrop).resizable().scaledToFill().scaleEffect(1.22)
+                            .frame(width: box.size.width, height: box.size.height)
+                    } else if pending {
+                        SkeletonView(radius: 0)
+                    }
+                    HStack {
+                        Spacer()
+                        Color.panel.frame(width: 150, height: 225).overlay { cover }
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .rotationEffect(.degrees(7)).offset(x: -18, y: -12)
+                    }
                 } else {
-                    Image(systemName: "film").font(.title2).foregroundStyle(.secondary)
+                    cover
                 }
             }
             .frame(width: box.size.width, height: box.size.height).clipped()
         }
         .accessibilityHidden(true)
         .task(id: Request(path: path, routes: api.douban.images)) {
-            image = nil
-            guard let account = api.account else { return }
-            let result = await ArtworkCache.shared.image(path, account: account, routes: api.douban.images)
-            if !Task.isCancelled { image = result }
+            guard let account = api.account, !path.trimmed.isEmpty else { return }
+            if current?.image == nil { loaded = nil }
+            let image = await ArtworkCache.shared.image(path, account: account, routes: api.douban.images)
+            guard !Task.isCancelled, image != nil || current?.image == nil else { return }
+            var backdrop: UIImage?
+            if featured, let image { backdrop = await FeaturedBackdrops.shared.backdrop(for: image) }
+            // Publish the foreground and backdrop together to avoid a flash of bare panel.
+            if !Task.isCancelled { loaded = Result(path: path, image: image, backdrop: backdrop) }
         }
     }
 }
@@ -168,17 +223,24 @@ struct Poster: View {
 }
 
 struct CacheSettings: View {
-    @State private var bytes = 0
+    @State private var bytes: Int?
     @State private var confirm = false
     @State private var message: String?
-    private var size: String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
+    private var size: String { ByteCountFormatter.string(fromByteCount: Int64(bytes ?? 0), countStyle: .file) }
 
     var body: some View {
-        Section("存储管理") {
-            LabeledContent("图片缓存", value: size)
-            Button { confirm = true } label: { Label("清除缓存", systemImage: "trash") }
-                .disabled(bytes == 0)
-            if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+        SettingsCard(title: "存储管理", footer: message) {
+            LabeledContent {
+                if bytes == nil { SkeletonView().frame(width: 76, height: 16) }
+                else { Text(size).monospacedDigit() }
+            } label: { SettingLabel(title: "图片缓存", icon: "internaldrive") }
+            .frame(minHeight: 52)
+            Divider().padding(.leading, 34)
+            Button { confirm = true } label: {
+                SettingLabel(title: "清除缓存", icon: "trash")
+                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled((bytes ?? 0) == 0)
         }
         .task { bytes = await ArtworkCache.shared.size() }
         .confirmationDialog("清除约 \(size) 图片缓存？", isPresented: $confirm, titleVisibility: .visible) {

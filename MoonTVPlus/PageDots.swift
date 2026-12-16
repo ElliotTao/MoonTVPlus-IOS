@@ -3,7 +3,6 @@ import SwiftUI
 struct PageDots: View {
     let count: Int
     @Binding var page: Int
-    var onPoster = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -15,8 +14,7 @@ struct PageDots: View {
                                 withAnimation { page = number }
                             } label: {
                                 Circle()
-                                    .fill(number == page ? (onPoster ? Color.white : Color.moon)
-                                          : (onPoster ? Color.white.opacity(0.4) : Color.secondary.opacity(0.3)))
+                                    .fill(number == page ? Color.moon : Color.secondary.opacity(0.3))
                                     .frame(width: 7, height: 7)
                                     .frame(width: 18, height: 24).contentShape(Rectangle())
                             }

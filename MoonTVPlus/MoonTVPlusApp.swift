@@ -3,6 +3,8 @@ import SwiftUI
 extension Color {
     static let moon = adaptive(0x57df94, 0x4ade80)
     static let moonText = adaptive(0x12804d, 0x4ade80)
+    static let deepMoon = adaptive(0x12804d, 0x34c77a)
+    static let onDeepMoon = adaptive(0xffffff, 0x082014)
     static let canvas = adaptive(0xf5f7f8, 0x0b1012)
     static let panel = adaptive(0xffffff, 0x171f22)
     static let onMoon = adaptive(0x083921, 0x082014)
@@ -18,16 +20,22 @@ extension Color {
 // Keep the native back button and interactive pop gesture. A template arrow
 // can be recolored for contrast by the navigation bar even with a SwiftUI tint.
 struct MoonBackButtonStyle: UIViewControllerRepresentable {
+    var tint: Color = .moon
     @Environment(\.colorScheme) private var scheme
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.scheme = scheme
+        controller.update(scheme: scheme, tint: tint)
     }
 
     final class Controller: UIViewController {
-        var scheme: ColorScheme = .light {
-            didSet { if oldValue != scheme { applyColor() } }
+        private var scheme: ColorScheme = .light
+        private var tint: Color = .moon
+        func update(scheme: ColorScheme, tint: Color) {
+            guard scheme != self.scheme || tint != self.tint else { return }
+            self.scheme = scheme
+            self.tint = tint
+            applyColor()
         }
 
         override func viewWillAppear(_ animated: Bool) {
@@ -42,7 +50,7 @@ struct MoonBackButtonStyle: UIViewControllerRepresentable {
             let bar = navigationController.navigationBar
             let item = owner.navigationItem
             let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
-            let color = UIColor(Color.moon).resolvedColor(with: traits)
+            let color = UIColor(tint).resolvedColor(with: traits)
             let mask = UIImage(systemName: "chevron.backward", withConfiguration:
                 UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
             let arrow = mask?.withTintColor(color, renderingMode: .alwaysOriginal)
@@ -197,87 +205,5 @@ struct LoginView: View {
                 self.error = error.localizedDescription
             }
         }
-    }
-}
-
-struct SettingsView: View {
-    @AppStorage("theme") private var theme = Theme.system
-    @AppStorage("autoplay") private var autoplay = true
-    @AppStorage("speed") private var speed = 1.0
-    @AppStorage("background") private var background = BackgroundMode.picture
-    @AppStorage("landscapeDirection") private var landscapeDirection = LandscapeDirection.left
-    @AppStorage("speedTimeout") private var speedTimeout = 4
-    @AppStorage("filterMode") private var mode = FilterMode.enhanced
-    @State private var douban = DoubanSettings.load()
-    @State private var selectedMode = FilterMode.enhanced
-    @EnvironmentObject private var api: MoonAPI
-    @Environment(\.dismiss) private var dismiss
-    @State private var failure: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let account = api.account {
-                    Section("当前账号") {
-                        LabeledContent("服务器", value: account.server.absoluteString)
-                        LabeledContent("用户名", value: account.username)
-                    }
-                    Section {
-                        SettingChoice(title: "过滤模式", selection: $selectedMode,
-                                      options: FilterMode.allCases, label: \.rawValue)
-                    } header: {
-                        Text("本机去广告")
-                    } footer: {
-                        Text("标准沿用原始播放列表。增强会识别疑似插播。深度还会读取部分分片核对时间戳，可能延长起播时间。误跳正片时可切回标准。")
-                    }
-                    Section("外观") {
-                        SettingChoice(title: "主题模式", selection: $theme, options: Theme.allCases, label: \.rawValue)
-                    }
-                    Section {
-                        NavigationLink("豆瓣数据与图片") { DoubanSettingsView(settings: $douban) }
-                    } footer: {
-                        Text("修改线路后，点击右上角「保存」生效。")
-                    }
-                    Section("播放") {
-                        Toggle("自动连播", isOn: $autoplay)
-                        SettingChoice(title: "默认倍速", selection: $speed,
-                                      options: PlaybackSpeed.options, label: PlaybackSpeed.label)
-                        SettingChoice(title: "横屏方向", selection: $landscapeDirection,
-                                      options: LandscapeDirection.allCases, label: \.rawValue)
-                        SettingChoice(title: "后台播放", selection: $background,
-                                      options: BackgroundMode.allCases, label: \.rawValue)
-                        Stepper("测速超时  \(speedTimeout) 秒", value: $speedTimeout, in: 4...30)
-                    }
-                    CacheSettings()
-                    LabeledContent("当前版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                    if let failure { Text(failure).foregroundStyle(.orange) }
-                    Button("退出登录", role: .destructive) {
-                        do { try api.logout() } catch { failure = error.localizedDescription }
-                    }
-                }
-            }
-            .navigationTitle("个人设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Text("关闭").foregroundStyle(Color.moon) }
-                        .buttonStyle(.plain)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        api.saveDoubanSettings(douban)
-                        mode = selectedMode
-                        dismiss()
-                    } label: {
-                        Text("保存").fontWeight(.semibold)
-                            .foregroundStyle(douban.isValid ? Color.moon : Color.secondary)
-                    }
-                    .buttonStyle(.plain).disabled(!douban.isValid)
-                }
-            }
-            .preferredColorScheme(theme.scheme)
-            .onAppear { selectedMode = mode }
-        }
-        .tint(.moon)
     }
 }

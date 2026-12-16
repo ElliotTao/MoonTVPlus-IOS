@@ -40,6 +40,7 @@ final class Router: ObservableObject {
         cancel()
         preparing = true
         task = Task {
+            guard !Task.isCancelled else { return }
             let record = library.history(film)
             let api = library.api
             do {
@@ -201,7 +202,7 @@ struct ActionPanel: View {
                                 if let credits {
                                     if credits.empty { Text("暂无影片资料").foregroundStyle(.secondary) }
                                     else { CreditsView(info: credits) }
-                                } else { ProgressView() }
+                                } else { CreditsSkeleton() }
                             }
                         }
                         .padding(.horizontal, 20).padding(.top, 14)

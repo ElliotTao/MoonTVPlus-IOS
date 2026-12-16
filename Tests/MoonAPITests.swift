@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import MoonTVPlus
 
 private final class MockSite: URLProtocol {
@@ -63,6 +64,9 @@ private final class MockSite: URLProtocol {
         case "/api/search" where auth == "Bearer sources":
             XCTAssertEqual(url.query, "q=Film")
             body = #"{"results":[{"id":7,"title":"Film","source":"s","year":2025},{"id":8,"title":"Film","source":"other","year":1999}]}"#
+        case "/api/source-detail" where auth == "Bearer unavailable":
+            status = 503
+            body = #"{"error":"片源不可用"}"#
         case "/api/source-detail" where auth == "Bearer new":
             let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             XCTAssertEqual(fields?.first { $0.name == "source" }?.value, "s")
@@ -95,7 +99,11 @@ final class MoonAPITests: XCTestCase {
         defer { UserDefaults.standard.removeObject(forKey: "library." + account.scope) }
         let api = MoonAPI(account: account, configuration: config) { _ in }
         let library = Library(api: api, scope: account.scope)
+        XCTAssertEqual(library.historyState, .loading)
+        XCTAssertEqual(library.favoriteState, .loading)
         await library.refresh()
+        XCTAssertEqual(library.historyState, .content)
+        XCTAssertEqual(library.favoriteState, .empty)
         XCTAssertEqual(library.records.map(\.id), ["s+1", "s+2"])
         try await library.remove("s+1")
         XCTAssertEqual(library.records.map(\.id), ["s+2"])
@@ -105,7 +113,31 @@ final class MoonAPITests: XCTestCase {
         } catch AppError.message(_) {}
         XCTAssertEqual(library.records.map(\.id), ["s+2"])
         let restored = Library(api: api, scope: account.scope)
+        XCTAssertEqual(restored.historyState, .content)
         XCTAssertEqual(restored.records.map(\.id), ["s+2"])
+    }
+
+    @MainActor
+    func testPlaybackPreparationEndsOnSuccessFailureAndCancellation() async throws {
+        let json = #"{"title":"Film","source":"s","id":"7"}"#
+        let film = Film(try JSONDecoder().decode(Video.self, from: Data(json.utf8)))
+        for token in ["new", "unavailable", "cancel"] {
+            let account = Account(server: URL(string: "https://tv.example.org")!,
+                                  username: UUID().uuidString, token: token)
+            let api = MoonAPI(account: account, configuration: config) { _ in }
+            let library = Library(api: api, scope: account.scope)
+            let router = Router()
+            router.play(film, library: library)
+            XCTAssertTrue(router.preparing)
+            let finished = expectation(description: "Preparation ended for \(token)")
+            let observation = router.$preparing.first(where: { !$0 }).sink { _ in finished.fulfill() }
+            defer { observation.cancel() }
+            if token == "cancel" { router.cancel() }
+            await fulfillment(of: [finished], timeout: 3)
+            XCTAssertFalse(router.preparing)
+            XCTAssertEqual(router.playback?.video.key, token == "new" ? "s+7" : nil)
+            XCTAssertEqual(router.pages, token == "unavailable" ? [.detail(film)] : [])
+        }
     }
 
     @MainActor

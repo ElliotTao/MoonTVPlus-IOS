@@ -23,7 +23,8 @@ struct SourceProbe {
         }
     }
 
-    static func run(_ video: Video, index: Int, account: Account, timeout: Int) async -> SourceProbe {
+    static func run(_ video: Video, index: Int, account: Account) async -> SourceProbe {
+        let timeout = 4
         let resolver = PlaybackURL(server: account.server)
         guard let target = try? resolver.episode(video, at: index) else { return SourceProbe() }
         let config = URLSessionConfiguration.ephemeral

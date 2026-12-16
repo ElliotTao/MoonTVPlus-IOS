@@ -23,6 +23,7 @@ struct PlayerScreen: View {
     @State private var target: Video
     @State private var choices: [Video]
     @State private var choicesID = UUID()
+    @State private var loadingChoices = false
     @State private var refreshError: String?
     @State private var revision = UUID()
     @State private var resume: Double
@@ -497,7 +498,7 @@ struct PlayerScreen: View {
         switch current {
         case .sources:
             ChoiceGrid(options: choices, selected: choices.first { $0.id == video.id },
-                       label: \.sourceName, message: refreshError) { choice in
+                       label: \.sourceName, message: refreshError, loading: loadingChoices) { choice in
                 panel = nil
                 switchTo(choice, at: engine.webPosition)
             }
@@ -546,6 +547,8 @@ struct PlayerScreen: View {
     private func refreshSources(reportErrors: Bool = false) async {
         let id = UUID()
         choicesID = id
+        loadingChoices = true
+        defer { if choicesID == id { loadingChoices = false } }
         let current = video
         refreshError = nil
         do {

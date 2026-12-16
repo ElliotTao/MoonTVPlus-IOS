@@ -37,10 +37,11 @@ struct FilmTile: View {
 }
 
 struct FilmGrid: View {
+    static let columns = [GridItem(.adaptive(minimum: 94, maximum: 162), spacing: 12)]
     let films: [Film]
     var allowsLongPress = true
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 94, maximum: 162), spacing: 12)], alignment: .leading, spacing: 18) {
+        LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 18) {
             ForEach(films) { film in FilmTile(film: film, allowsLongPress: allowsLongPress) }
         }
     }
@@ -110,7 +111,9 @@ struct SearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas.ignoresSafeArea())
         .navigationTitle("搜索").navigationBarTitleDisplayMode(.inline)
-        .background(MoonBackButtonStyle())
+        .background(MoonBackButtonStyle(tint: .deepMoon))
+        .tint(.deepMoon)
+        .environment(\.skeletonActive, !showSources)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Color.canvas, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -118,7 +121,7 @@ struct SearchView: View {
             let names = Dictionary(uniqueKeysWithValues: sources.map { ($0.source, $0.sourceName) })
             ChoicePanel(title: "视频源", close: { showSources = false }) {
                 ChoiceGrid(options: [""] + sources.map(\.source), selected: source,
-                           label: { names[$0] ?? "全部来源" }) { value in
+                           label: { names[$0] ?? "全部来源" }, deepAccent: true) { value in
                     source = value
                     showSources = false
                 }
@@ -160,6 +163,7 @@ struct SearchView: View {
         editing = false
         keyword = text.trimmed
         submitted = keyword
+        failure = nil
         request = UUID()
     }
 
@@ -201,8 +205,14 @@ struct SearchView: View {
             } else if submitted.isEmpty {
                 Label("搜索电影、剧集、动漫或综艺", systemImage: "magnifyingglass")
                     .foregroundStyle(.secondary).padding(.top, 100)
-            } else if loading { ProgressView().padding(.top, 64) }
-            else if let failure { RetryView(message: failure) { request = UUID() } }
+            } else if loading || (completedRequest != request && failure == nil) {
+                HStack {
+                    SkeletonView().frame(width: 84, height: 16)
+                    Spacer()
+                    SkeletonView().frame(width: 98, height: 16)
+                }.padding(.vertical, 12)
+                FilmGridSkeleton()
+            } else if result.isEmpty, let failure { RetryView(message: failure) { request = UUID() } }
             else if result.isEmpty { Text("没有找到「\(submitted)」").foregroundStyle(.secondary).padding() }
             else {
                 let films = Film.grouped(result.filter { source.isEmpty || source == $0.source })
@@ -214,6 +224,7 @@ struct SearchView: View {
                     }
                 }.font(.subheadline).padding(.vertical, 12)
                 FilmGrid(films: films, allowsLongPress: false)
+                if let failure { RetryView(message: failure) { Task { await search(refreshing: true) } } }
             }
         }
     }
@@ -225,10 +236,10 @@ struct SearchView: View {
         if !refreshing {
             history.record(submitted)
             recent = history.terms
-            loading = true
             source = ""
             result = []
         }
+        loading = result.isEmpty
         failure = nil
         defer { if request == id { loading = false } }
         do {
@@ -311,17 +322,20 @@ struct BrowseView: View {
                     }
                 }
             } else if filter.section > 0 { filters }
-            FilmGrid(films: films)
-            if let error {
+            if displayedFilter != filter || (loading && films.isEmpty) {
+                FilmGridSkeleton()
+            } else if !films.isEmpty { FilmGrid(films: films) }
+            if displayedFilter == filter, let error {
                 RetryView(message: error) { Task { await load(reset: nextStart == nil, keepResults: true) } }
                     .frame(maxWidth: .infinity)
-            } else if let nextStart {
-                ProgressView().frame(maxWidth: .infinity)
+            } else if displayedFilter == filter, let nextStart {
+                FilmGridSkeleton(count: 3)
                     .task(id: active) {
                         if active { await load(reset: false) }
                     }.id(nextStart)
-            } else if loading { ProgressView().frame(maxWidth: .infinity) }
-            else if films.isEmpty { Text("暂无影片").foregroundStyle(.secondary) }
+            } else if !loading && displayedFilter == filter && films.isEmpty {
+                Text("暂无影片").foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal)
     }
