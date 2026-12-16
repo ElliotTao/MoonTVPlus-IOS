@@ -45,7 +45,7 @@ struct SettingLabel: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Color.deepMoon)
+            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Color.moonControl)
                 .frame(width: 22).accessibilityHidden(true)
             Text(title).foregroundStyle(.primary)
         }
@@ -103,7 +103,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.backward").font(.body.weight(.semibold))
-                            .foregroundStyle(Color.deepMoon)
+                            .foregroundStyle(Color.moonControl)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("返回")
@@ -111,16 +111,16 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(theme.scheme)
-        .tint(.deepMoon)
+        .tint(.moonControl)
     }
 
     private func accountCard(_ account: Account) -> some View {
         SettingsCard(footer: failure) {
             HStack(spacing: 12) {
                 Image(systemName: "person.fill")
-                    .font(.title2).foregroundStyle(Color.deepMoon)
+                    .font(.title2).foregroundStyle(Color.moonControl)
                     .frame(width: 48, height: 48)
-                    .background(Color.deepMoon.opacity(0.12), in: Circle())
+                    .background(Color.moonControl.opacity(0.12), in: Circle())
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(account.username).font(.headline).lineLimit(2)
@@ -150,7 +150,7 @@ struct SettingsView: View {
     private var playback: some View {
         SettingsCard(title: "播放设置") {
             Toggle(isOn: $autoplay) { SettingLabel(title: "自动连播", icon: "play.rectangle.on.rectangle") }
-                .tint(.deepMoon).frame(minHeight: 52)
+                .tint(.moonControl).frame(minHeight: 52)
             Divider().padding(.leading, 34)
             SettingChoice(title: "默认倍速", icon: "speedometer", selection: $speed,
                           options: PlaybackSpeed.options, label: PlaybackSpeed.label)

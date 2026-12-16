@@ -166,9 +166,80 @@ struct CreditsView: View {
     }
 }
 
-private struct ScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+struct PanelDrag {
+    enum Action { case expand, collapse, close }
+
+    private var canPullDown: Bool
+
+    init(distanceFromTop: CGFloat) {
+        canPullDown = distanceFromTop <= 0.5
+    }
+
+    mutating func scrolled(to distanceFromTop: CGFloat) {
+        // Once a drag scrolls the description, only a new touch can collapse it.
+        if distanceFromTop > 0.5 { canPullDown = false }
+    }
+
+    func action(for delta: CGSize, expanded: Bool) -> Action? {
+        guard abs(delta.height) > abs(delta.width) else { return nil }
+        if !expanded && delta.height < -35 { return .expand }
+        guard canPullDown && delta.height > 42 else { return nil }
+        return expanded ? .collapse : .close
+    }
+}
+
+private struct PanelScrollGesture: UIViewRepresentable {
+    let ended: (PanelDrag, CGSize) -> Void
+
+    func makeUIView(context: Context) -> Tracker { Tracker() }
+    func updateUIView(_ view: Tracker, context: Context) { view.ended = ended }
+
+    final class Tracker: UIView, UIGestureRecognizerDelegate {
+        var ended: ((PanelDrag, CGSize) -> Void)?
+        private var drag: PanelDrag?
+        private lazy var pan: UIPanGestureRecognizer = {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            return pan
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            pan.view?.removeGestureRecognizer(pan)
+            guard window != nil else { return }
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView {
+                    scroll.addGestureRecognizer(pan)
+                    return
+                }
+                parent = view.superview
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let scroll = gestureRecognizer.view as? UIScrollView else { return false }
+            // Capture the position before the scroll view moves, even on a fast flick.
+            drag = PanelDrag(distanceFromTop: scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other === (gestureRecognizer.view as? UIScrollView)?.panGestureRecognizer
+        }
+
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let scroll = pan.view as? UIScrollView else { return }
+            drag?.scrolled(to: scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            if pan.state == .ended, let drag {
+                let delta = pan.translation(in: scroll.window)
+                ended?(drag, CGSize(width: delta.x, height: delta.y))
+            }
+        }
+    }
 }
 
 struct ActionPanel: View {
@@ -177,8 +248,6 @@ struct ActionPanel: View {
     @Environment(\.colorScheme) private var scheme
     let item: CoverAction
     @State private var expanded = false
-    @State private var offset: CGFloat = 0
-    @State private var startedAtTop: Bool?
     @State private var credits: Credits?
     @State private var confirm = false
     @State private var busy = false
@@ -208,18 +277,17 @@ struct ActionPanel: View {
                         }
                         .padding(.horizontal, 20).padding(.top, 14)
                         .padding(.bottom, expanded || item.compactOnly ? 14 : 4)
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(key: ScrollOffsetKey.self, value: geo.frame(in: .named("panel")).minY)
-                        })
+                        .background(PanelScrollGesture(ended: finishDrag))
                     }
-                    .coordinateSpace(name: "panel")
-                    .onPreferenceChange(ScrollOffsetKey.self) { offset = $0 }
                     if !expanded && !item.compactOnly {
                         Button { resize(true) } label: {
                             Image(systemName: "chevron.down").font(.subheadline.weight(.semibold))
                                 .foregroundStyle(scheme == .dark ? Color.white : Color.black)
                                 .frame(maxWidth: .infinity, minHeight: arrow).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel("展开影片资料")
+                        .simultaneousGesture(DragGesture().onEnded { value in
+                            finishDrag(PanelDrag(distanceFromTop: 0), value.translation)
+                        })
                     }
                 }
                 .frame(maxWidth: 620)
@@ -229,7 +297,6 @@ struct ActionPanel: View {
                         .fill(.regularMaterial).ignoresSafeArea(edges: .bottom)
                 }
                 .contentShape(Rectangle())
-                .simultaneousGesture(drag)
                 .transition(.move(edge: .bottom))
             }
         }
@@ -296,19 +363,12 @@ struct ActionPanel: View {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { expanded = open }
     }
 
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .onChanged { value in
-                if startedAtTop == nil { startedAtTop = offset >= -2 && offset < value.translation.height + 12 }
-            }
-            .onEnded { value in
-                defer { startedAtTop = nil }
-                let dy = value.translation.height
-                guard abs(dy) > abs(value.translation.width) else { return }
-                if dy < -35 && !expanded { resize(true) }
-                if dy > 42 && startedAtTop == true && offset >= -2 {
-                    if expanded { resize(false) } else { router.close() }
-                }
-            }
+    private func finishDrag(_ drag: PanelDrag, _ translation: CGSize) {
+        switch drag.action(for: translation, expanded: expanded) {
+        case .expand: resize(true)
+        case .collapse: resize(false)
+        case .close: router.close()
+        case nil: break
+        }
     }
 }

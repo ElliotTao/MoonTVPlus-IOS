@@ -2,6 +2,35 @@ import XCTest
 @testable import MoonTVPlus
 
 final class MoonUpgradeTests: XCTestCase {
+    func testLongDescriptionMustReachTopBeforeANewPullCanCollapse() {
+        let down = CGSize(width: 5, height: 480)
+        for start: CGFloat in [1, 80, 420] {
+            var scrolling = PanelDrag(distanceFromTop: start)
+            scrolling.scrolled(to: 0)
+            scrolling.scrolled(to: -25) // Rubber-band past the top in the same swipe.
+            XCTAssertNil(scrolling.action(for: down, expanded: true))
+        }
+
+        let nextPull = PanelDrag(distanceFromTop: 0)
+        XCTAssertEqual(nextPull.action(for: down, expanded: true), .collapse)
+    }
+
+    func testReversingDirectionWhileReadingDoesNotCollapsePanel() {
+        var drag = PanelDrag(distanceFromTop: 0)
+        drag.scrolled(to: 100)
+        drag.scrolled(to: 0)
+        XCTAssertNil(drag.action(for: CGSize(width: 0, height: 80), expanded: true))
+    }
+
+    func testPanelDragKeepsCompactActionsAndIgnoresSmallOrSidewaysPulls() {
+        let drag = PanelDrag(distanceFromTop: 0)
+        XCTAssertEqual(drag.action(for: CGSize(width: 4, height: -60), expanded: false), .expand)
+        XCTAssertEqual(drag.action(for: CGSize(width: 4, height: 60), expanded: false), .close)
+        XCTAssertNil(drag.action(for: CGSize(width: 0, height: 42), expanded: true))
+        XCTAssertNil(drag.action(for: CGSize(width: 90, height: 60), expanded: true))
+        XCTAssertNil(drag.action(for: CGSize(width: 0, height: -60), expanded: true))
+    }
+
     func testPlaybackSpeedMigrationKeepsSupportedRates() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

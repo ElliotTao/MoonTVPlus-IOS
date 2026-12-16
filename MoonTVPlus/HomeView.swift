@@ -168,6 +168,20 @@ struct HomeView: View {
         RetryView(message: "暂时无法同步，请稍后重试") { Task { await library.refresh() } }
     }
 
+    // Render once so the native swipe action keeps the circular background as part of the icon.
+    private static let historyDeleteIcon: Image = {
+        let renderer = ImageRenderer(content:
+            Image(systemName: "trash")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .background(Color.red, in: Circle())
+        )
+        renderer.scale = UIScreen.main.scale
+        guard let icon = renderer.uiImage else { return Image(systemName: "trash.circle.fill") }
+        return Image(uiImage: icon.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
+    }()
+
     private func history(active: Bool) -> some View {
         let records = library.records
         return List {
@@ -199,9 +213,10 @@ struct HomeView: View {
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     Button { deleteRecord(item.id) } label: {
-                        Label("删除", systemImage: "trash")
+                        Self.historyDeleteIcon
                     }
-                    .tint(.red)
+                    .tint(.clear)
+                    .accessibilityLabel("删除播放记录")
                     .disabled(removingRecords.contains(item.id))
                 }
             }
@@ -233,13 +248,25 @@ struct HomeView: View {
                 Button { theme = scheme == .dark ? .light : .dark } label: {
                     symbol(scheme == .dark ? "sun.max" : "moon")
                 }.accessibilityLabel("切换外观")
-                Button { settings = true } label: { symbol("person.crop.circle") }.accessibilityLabel("个人设置")
+                Button { settings = true } label: { profileIcon }.accessibilityLabel("个人设置")
             }
         }.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 4)
     }
 
     private func symbol(_ name: String) -> some View {
         Image(systemName: name).font(.system(size: 22)).frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+
+    private var profileIcon: some View {
+        Path { path in
+            path.addEllipse(in: CGRect(x: 7.5, y: 2, width: 9, height: 9))
+            path.move(to: CGPoint(x: 3.5, y: 22))
+            path.addCurve(to: CGPoint(x: 20.5, y: 22),
+                          control1: CGPoint(x: 3.5, y: 12), control2: CGPoint(x: 20.5, y: 12))
+        }
+        .stroke(style: StrokeStyle(lineWidth: 1.9, lineCap: .round))
+        .frame(width: 24, height: 24)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 
     private var tabs: some View {

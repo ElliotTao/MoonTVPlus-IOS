@@ -110,7 +110,7 @@ struct DoubanSettingsView: View {
             }
         }
         .navigationTitle("豆瓣数据与图片").navigationBarTitleDisplayMode(.inline)
-        .background(MoonBackButtonStyle(tint: .deepMoon))
+        .background(MoonBackButtonStyle(tint: .moonControl))
     }
 
     @ViewBuilder private func picker(_ title: String, _ route: Binding<DoubanRoute>,

@@ -133,7 +133,7 @@ struct SearchView: View {
             let names = Dictionary(uniqueKeysWithValues: sources.map { ($0.source, $0.sourceName) })
             ChoicePanel(title: "视频源", close: { showSources = false }) {
                 ChoiceGrid(options: [""] + sources.map(\.source), selected: source,
-                           label: { names[$0] ?? "全部来源" }, deepAccent: true) { value in
+                           label: { names[$0] ?? "全部来源" }, selectionColor: .moonControl) { value in
                     source = value
                     showSources = false
                 }
@@ -255,6 +255,7 @@ struct SearchView: View {
                     Button { editing = false; showSources = true } label: {
                         Label(sources.first { $0.source == source }?.sourceName ?? "全部来源", systemImage: "line.3.horizontal.decrease.circle")
                     }
+                    .tint(.moonControl)
                 }.font(.subheadline).padding(.vertical, 12)
                 FilmGrid(films: films, allowsLongPress: false)
                 if let failure { RetryView(message: failure) { Task { await search(refreshing: true) } } }

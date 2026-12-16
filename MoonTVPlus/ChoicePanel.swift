@@ -44,7 +44,7 @@ struct ChoiceGrid<Value: Hashable>: View {
     var detail: ((Value) -> String)?
     var minimum: CGFloat = 96
     var message: String?
-    var deepAccent = false
+    var selectionColor: Color = .moon
     var loading = false
     let select: (Value) -> Void
 
@@ -63,10 +63,10 @@ struct ChoiceGrid<Value: Hashable>: View {
                                 if let detail { Text(detail(value)).font(.caption).opacity(0.8) }
                             }
                             .multilineTextAlignment(.center)
-                            .foregroundStyle(active ? (deepAccent ? Color.onDeepMoon : Color.onMoon) : Color.primary)
+                            .foregroundStyle(active ? Color.onMoon : Color.primary)
                             .padding(.horizontal, 8).padding(.vertical, 8)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(active ? (deepAccent ? Color.deepMoon : Color.moon) : Color.panel,
+                            .background(active ? selectionColor : Color.panel,
                                         in: RoundedRectangle(cornerRadius: 12))
                             .contentShape(Rectangle())
                         }
@@ -107,7 +107,7 @@ struct SettingChoice<Value: Hashable>: View {
         .buttonStyle(.plain)
         .sheet(isPresented: $presented) {
             ChoicePanel(title: title, close: { presented = false }) {
-                ChoiceGrid(options: options, selected: selection, label: label, deepAccent: true) { value in
+                ChoiceGrid(options: options, selected: selection, label: label, selectionColor: .moonControl) { value in
                     selection = value
                     presented = false
                 }

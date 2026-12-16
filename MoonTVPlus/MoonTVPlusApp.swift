@@ -4,7 +4,7 @@ extension Color {
     static let moon = adaptive(0x57df94, 0x4ade80)
     static let moonText = adaptive(0x12804d, 0x4ade80)
     static let deepMoon = adaptive(0x12804d, 0x34c77a)
-    static let onDeepMoon = adaptive(0xffffff, 0x082014)
+    static let moonControl = adaptive(0x57df94, 0x34c77a)
     static let canvas = adaptive(0xf5f7f8, 0x0b1012)
     static let panel = adaptive(0xffffff, 0x171f22)
     static let onMoon = adaptive(0x083921, 0x082014)
