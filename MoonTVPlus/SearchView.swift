@@ -69,6 +69,59 @@ struct SearchHistory {
     func clear() { defaults.removeObject(forKey: key) }
 }
 
+// Keep UIKit's interactive transition even though search hides the navigation bar.
+struct SearchInteractivePop: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restoreGesture()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var gesture: UIGestureRecognizer?
+        private weak var previousDelegate: UIGestureRecognizerDelegate?
+        private var wasEnabled = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let pop = navigationController?.interactivePopGestureRecognizer else { return }
+            // A cancelled swipe can bring this page back without a matching disappearance.
+            if pop.delegate !== self {
+                gesture = pop
+                previousDelegate = pop.delegate
+                wasEnabled = pop.isEnabled
+                pop.delegate = self
+            }
+            pop.isEnabled = true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let navigationController, let top = navigationController.topViewController else { return false }
+            return navigationController.viewControllers.count > 1
+                && view.isDescendant(of: top.view)
+                && navigationController.transitionCoordinator == nil
+                && navigationController.presentedViewController == nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other === (other.view as? UIScrollView)?.panGestureRecognizer
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            restoreGesture()
+        }
+
+        func restoreGesture() {
+            guard let gesture, gesture.delegate === self else { return }
+            gesture.delegate = previousDelegate
+            gesture.isEnabled = wasEnabled
+            self.gesture = nil
+        }
+    }
+}
+
 struct SearchView: View {
     @EnvironmentObject private var api: MoonAPI
     @EnvironmentObject private var library: Library
@@ -121,11 +174,7 @@ struct SearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden(true)
-        .contentShape(Rectangle())
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-            if Self.isBackSwipe(startX: value.startLocation.x, translation: value.translation) { goBack() }
-        })
+        .background(SearchInteractivePop())
         .accessibilityAction(.escape) { goBack() }
         .tint(.deepMoon)
         .environment(\.skeletonActive, !showSources)
@@ -148,10 +197,6 @@ struct SearchView: View {
         .task(id: request) {
             if completedRequest != request { await search() }
         }
-    }
-
-    static func isBackSwipe(startX: CGFloat, translation: CGSize) -> Bool {
-        startX <= 24 && translation.width >= 48 && translation.width > abs(translation.height) * 1.5
     }
 
     private func goBack() {
