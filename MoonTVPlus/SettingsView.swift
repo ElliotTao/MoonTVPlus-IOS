@@ -52,120 +52,6 @@ struct SettingLabel: View {
     }
 }
 
-struct SettingsSwipe {
-    let initialTransform: CGAffineTransform
-    let width: CGFloat
-    let travel: CGFloat
-
-    func transform(for horizontalDistance: CGFloat) -> CGAffineTransform {
-        guard width > 0 else { return initialTransform }
-        let progress = min(1, max(0, horizontalDistance / width))
-        var result = initialTransform
-        result.ty += progress * travel
-        return result
-    }
-
-    static func startsAtEdge(_ x: CGFloat) -> Bool { (0...24).contains(x) }
-
-    static func isRightward(_ delta: CGPoint) -> Bool { delta.x > abs(delta.y) * 1.5 }
-
-    static func shouldDismiss(translation: CGPoint, velocity: CGFloat, width: CGFloat) -> Bool {
-        guard width > 0, isRightward(translation), translation.x >= 24, velocity > -200 else { return false }
-        return translation.x + max(0, velocity) * 0.2 >= width / 3
-    }
-}
-
-// Move the sheet, including its navigation bar, without replacing its native pull-down gesture.
-private struct SettingsEdgeDismiss: UIViewControllerRepresentable {
-    let close: () -> Void
-
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.close = close }
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
-        controller.detach()
-    }
-
-    final class Controller: UIViewController, UIGestureRecognizerDelegate {
-        var close: (() -> Void)?
-        private var swipe: SettingsSwipe?
-        private lazy var pan: UIPanGestureRecognizer = {
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-            pan.maximumNumberOfTouches = 1
-            pan.delegate = self
-            return pan
-        }()
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            guard let presented = presentingViewController?.presentedViewController,
-                  let sheet = presented.presentationController?.presentedView ?? presented.viewIfLoaded,
-                  view.isDescendant(of: sheet), pan.view !== sheet else { return }
-            sheet.addGestureRecognizer(pan)
-        }
-
-        override func viewDidDisappear(_ animated: Bool) {
-            super.viewDidDisappear(animated)
-            detach()
-        }
-
-        func detach() {
-            guard let sheet = pan.view else { return }
-            sheet.removeGestureRecognizer(pan)
-            if let swipe { sheet.transform = swipe.initialTransform }
-            swipe = nil
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            navigationController?.viewControllers.count == 1 && transitionCoordinator == nil
-                && presentedViewController == nil && swipe == nil
-                && SettingsSwipe.startsAtEdge(touch.location(in: pan.view).x)
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            let delta = pan.translation(in: pan.view)
-            return SettingsSwipe.isRightward(delta == .zero ? pan.velocity(in: pan.view) : delta)
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            other === (other.view as? UIScrollView)?.panGestureRecognizer
-        }
-
-        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
-            guard let sheet = pan.view, let window = sheet.window else { return }
-            // Measure once so a half-width drag always covers half the distance to the bottom.
-            if pan.state == .began {
-                let frame = sheet.convert(sheet.bounds, to: window)
-                swipe = SettingsSwipe(initialTransform: sheet.transform, width: frame.width,
-                                      travel: max(0, window.bounds.maxY - frame.minY))
-            }
-            guard let swipe else { return }
-            let delta = pan.translation(in: window)
-            if pan.state == .began || pan.state == .changed {
-                sheet.transform = swipe.transform(for: delta.x)
-                return
-            }
-
-            let finish = pan.state == .ended && SettingsSwipe.shouldDismiss(
-                translation: delta, velocity: pan.velocity(in: window).x, width: swipe.width
-            )
-            UIView.animate(withDuration: 0.22, delay: 0, options: finish ? .curveLinear : .curveEaseOut) {
-                sheet.transform = finish ? swipe.transform(for: swipe.width) : swipe.initialTransform
-            } completion: { [weak self] completed in
-                guard let self, self.pan.view === sheet else { return }
-                if finish && completed {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { self.close?() }
-                } else {
-                    sheet.transform = swipe.initialTransform
-                    self.swipe = nil
-                }
-            }
-        }
-    }
-}
-
 struct SettingsView: View {
     @AppStorage("theme") private var theme = Theme.system
     @AppStorage("autoplay") private var autoplay = true
@@ -211,7 +97,6 @@ struct SettingsView: View {
                     .frame(minHeight: 52)
                 }
             }
-            .background(SettingsEdgeDismiss { dismiss() })
             .navigationTitle("个人设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

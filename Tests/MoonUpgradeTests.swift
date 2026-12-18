@@ -84,43 +84,6 @@ final class MoonUpgradeTests: XCTestCase {
         XCTAssertFalse(pop.isEnabled)
     }
 
-    func testSettingsSwipeStartsOnlyAtLeftEdgeAndIgnoresScrolling() {
-        XCTAssertTrue(SettingsSwipe.startsAtEdge(0))
-        XCTAssertTrue(SettingsSwipe.startsAtEdge(24))
-        XCTAssertFalse(SettingsSwipe.startsAtEdge(25))
-        XCTAssertFalse(SettingsSwipe.startsAtEdge(120))
-        XCTAssertTrue(SettingsSwipe.isRightward(CGPoint(x: 60, y: -10)))
-        XCTAssertFalse(SettingsSwipe.isRightward(CGPoint(x: -60, y: 0)))
-        XCTAssertFalse(SettingsSwipe.isRightward(CGPoint(x: 60, y: -80)))
-        XCTAssertFalse(SettingsSwipe.isRightward(CGPoint(x: 2, y: 120)))
-    }
-
-    func testSettingsRightSwipeMovesSheetLinearlyDownAndBack() {
-        let start = CGAffineTransform(translationX: 12, y: 8)
-        let swipe = SettingsSwipe(initialTransform: start, width: 400, travel: 760)
-        for distance: CGFloat in [0, 100, 200, 300, 400, 200, 0] {
-            let transform = swipe.transform(for: distance)
-            XCTAssertEqual(transform.tx, start.tx)
-            XCTAssertEqual(transform.ty, start.ty + distance * 1.9, accuracy: 0.001)
-        }
-        XCTAssertEqual(swipe.transform(for: -10), start)
-        XCTAssertEqual(swipe.transform(for: 450), swipe.transform(for: 400))
-        XCTAssertEqual(SettingsSwipe(initialTransform: start, width: 0, travel: 760).transform(for: 100), start)
-    }
-
-    func testSettingsSwipeFinishesByDistanceOrFlickAndCancelsOnReversal() {
-        func closes(_ distance: CGFloat, velocity: CGFloat = 0, width: CGFloat = 390) -> Bool {
-            SettingsSwipe.shouldDismiss(translation: CGPoint(x: distance, y: 0), velocity: velocity, width: width)
-        }
-        XCTAssertFalse(closes(60))
-        XCTAssertFalse(closes(130, width: 0))
-        XCTAssertTrue(closes(130))
-        XCTAssertFalse(closes(130, width: 600))
-        XCTAssertTrue(closes(60, velocity: 600))
-        XCTAssertFalse(closes(10, velocity: 900))
-        XCTAssertFalse(closes(170, velocity: -450))
-    }
-
     func testSearchHistoryIsBoundedPersistentAndScoped() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
