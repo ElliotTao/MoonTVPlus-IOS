@@ -47,6 +47,32 @@ final class HLSFilterTests: XCTestCase {
         XCTAssertNil(clean.render(removing: clean.candidates(deep: false)))
     }
 
+    func testPlaybackKeepsAllPlaylistMatchesWhenPTSIsUnavailable() async throws {
+        var durations = Array(repeating: [3.16, 4.28, 4.0, 4.0, 4.56], count: 126).flatMap { $0 }
+        // Only this extra candidate needs PTS confirmation in enhanced mode.
+        durations.insert(contentsOf: [4, 4, 4, 4, 4, 1], at: 600)
+        let cadence = [6.033333, 3.333333, 5.766667, 2.233333]
+        for index in [500, 400, 300, 200] {
+            durations.insert(contentsOf: cadence, at: index)
+        }
+        durations.replaceSubrange(145..<150, with: [5.24, 4, 5.64, 3.44, 1.68])
+        durations.insert(contentsOf: [4, 4, 4, 4, 3.88], at: 150)
+
+        // The local server serves the playlist but cannot satisfy segment range requests.
+        let source = try PlaylistServer(list(durations).joined(separator: "\n"))
+        defer { source.stop() }
+        let url = try await source.start()
+        let account = Account(server: base, username: "", token: "")
+        for mode in [FilterMode.enhanced, .deep] {
+            let plan = await PlaybackPlan.make(url: url, account: account, mode: mode)
+            XCTAssertEqual(plan.removed, 19.88 + 4 * cadence.reduce(0, +), accuracy: 0.001)
+            let playlist = try XCTUnwrap(plan.server?.playlist)
+            XCTAssertFalse(playlist.contains("/150.ts?"))
+            XCTAssertFalse(playlist.contains("/517.ts?"))
+            XCTAssertTrue(playlist.contains("/621.ts?"))
+        }
+    }
+
     func testPTSConfirmationIncludesAdvertisementTail() throws {
         let normal = Array(repeating: [3.16, 4.28, 4.0, 4.0, 4.56], count: 126).flatMap { $0 }
         var durations = normal

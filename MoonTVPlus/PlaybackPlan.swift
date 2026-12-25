@@ -222,22 +222,8 @@ struct PlaybackPlan {
                     .map { String($0).trimmed }.filter { !$0.isEmpty }
                 if let child = HLSFilter.variant(lines, base: base) { next = child; continue }
                 guard let list = HLSFilter(lines, base: base) else { break }
-                let strictCandidates = list.candidates(deep: false)
-                let broadCandidates = list.candidates(deep: true).filter { !strictCandidates.contains($0) }
-                let checks = Array((strictCandidates + broadCandidates).prefix(4))
-                var cuts = [Range<Int>]()
-                await withTaskGroup(of: HLSFilter.PTSConfirmation.self) { group in
-                    for range in checks {
-                        group.addTask { await list.confirm(range, session: session) }
-                    }
-                    for await confirmation in group {
-                        switch confirmation {
-                        case .advertisement(let confirmedRange):
-                            if !cuts.contains(confirmedRange) { cuts.append(confirmedRange) }
-                        case .continuous, .uncertain:
-                            break
-                        }
-                    }
+                let cuts = await list.removalRanges(mode: mode) { range in
+                    await list.confirm(range, session: session)
                 }
                 guard let filtered = list.render(removing: cuts) else { break }
                 let server = try PlaylistServer(filtered.text)
@@ -257,6 +243,33 @@ extension HLSFilter {
         case advertisement(Range<Int>)
         case continuous
         case uncertain
+    }
+
+    func removalRanges(mode: FilterMode,
+                       confirm: @escaping @Sendable (Range<Int>) async -> PTSConfirmation) async -> [Range<Int>] {
+        guard mode != .standard else { return [] }
+        // The probe budget limits network requests, never the number of playlist matches.
+        let matches = candidates(deep: false)
+        var cuts = Set(matches)
+        let extra = candidates(deep: true).filter { !cuts.contains($0) }
+        let checks = mode == .deep ? matches + extra : extra
+        await withTaskGroup(of: (Range<Int>, PTSConfirmation).self) { group in
+            for range in checks.prefix(4) {
+                group.addTask { (range, await confirm(range)) }
+            }
+            for await (range, result) in group {
+                switch result {
+                case .advertisement(let confirmed):
+                    cuts.remove(range)
+                    cuts.insert(confirmed)
+                case .continuous:
+                    cuts.remove(range)
+                case .uncertain:
+                    break
+                }
+            }
+        }
+        return cuts.sorted { $0.lowerBound < $1.lowerBound }
     }
 
     // Video PES header in a TS payload-unit-start packet. The 33-bit clock
