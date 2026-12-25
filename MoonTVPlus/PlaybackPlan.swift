@@ -248,24 +248,20 @@ extension HLSFilter {
     func removalRanges(mode: FilterMode,
                        confirm: @escaping @Sendable (Range<Int>) async -> PTSConfirmation) async -> [Range<Int>] {
         guard mode != .standard else { return [] }
-        // The probe budget limits network requests, never the number of playlist matches.
+        // PTS can add to playlist matches, but cannot veto them.
         let matches = candidates(deep: false)
         var cuts = Set(matches)
         let extra = candidates(deep: true).filter { !cuts.contains($0) }
-        let checks = mode == .deep ? matches + extra : extra
-        await withTaskGroup(of: (Range<Int>, PTSConfirmation).self) { group in
-            for range in checks.prefix(4) {
-                group.addTask { (range, await confirm(range)) }
+        // Deep mode uses any remaining probes to look for tails on existing matches.
+        let checks = mode == .deep ? extra + matches : extra
+        let unmarked = checks.filter { !clips[$0].contains(where: \.ad) }
+        await withTaskGroup(of: PTSConfirmation.self) { group in
+            for range in unmarked.prefix(4) {
+                group.addTask { await confirm(range) }
             }
-            for await (range, result) in group {
-                switch result {
-                case .advertisement(let confirmed):
-                    cuts.remove(range)
+            for await result in group {
+                if case .advertisement(let confirmed) = result {
                     cuts.insert(confirmed)
-                case .continuous:
-                    cuts.remove(range)
-                case .uncertain:
-                    break
                 }
             }
         }

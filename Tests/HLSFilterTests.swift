@@ -47,7 +47,29 @@ final class HLSFilterTests: XCTestCase {
         XCTAssertNil(clean.render(removing: clean.candidates(deep: false)))
     }
 
-    func testPlaybackKeepsAllPlaylistMatchesWhenPTSIsUnavailable() async throws {
+    func testPPVODMarkersRemoveOnlyCompleteAdBreaks() throws {
+        var ad = ["# ppvod-ad-injected v1", "#EXT-X-DISCONTINUITY"]
+        for (index, duration) in [6.0, 3, 3, 3, 3, 6, 1.76].enumerated() {
+            ad += ["#EXTINF:\(duration),", "/other/hls/\(index).ts"]
+        }
+        ad.append("#EXT-X-DISCONTINUITY")
+        var lines = ["#EXTM3U", "#EXTINF:3.24,", "74.ts"]
+        lines += ad + ["#EXTINF:3.6,", "75.ts", "#EXT-X-DISCONTINUITY", "#EXTINF:4.2,", "494.ts"]
+        lines += ad + ["#EXTINF:4.16,", "495.ts", "#EXT-X-ENDLIST"]
+        let filter = try XCTUnwrap(HLSFilter(lines, base: base))
+        let result = try XCTUnwrap(filter.render(removing: []))
+        XCTAssertEqual(result.seconds, 51.52, accuracy: 0.001)
+        XCTAssertEqual(result.cuts.count, 14)
+        XCTAssertEqual(filter.clips.filter { !$0.ad }.map { $0.url.lastPathComponent },
+                       ["74.ts", "75.ts", "494.ts", "495.ts"])
+
+        let incomplete = ["#EXTM3U", "#EXTINF:4,", "first.ts", "# ppvod-ad-injected v1",
+                          "#EXT-X-DISCONTINUITY", "#EXTINF:4,", "last.ts", "#EXT-X-ENDLIST"]
+        let unclosed = try XCTUnwrap(HLSFilter(incomplete, base: base))
+        XCTAssertNil(unclosed.render(removing: []))
+    }
+
+    private func playlistWithFiveMatchesAndOnePTSCandidate() -> [String] {
         var durations = Array(repeating: [3.16, 4.28, 4.0, 4.0, 4.56], count: 126).flatMap { $0 }
         // Only this extra candidate needs PTS confirmation in enhanced mode.
         durations.insert(contentsOf: [4, 4, 4, 4, 4, 1], at: 600)
@@ -57,15 +79,30 @@ final class HLSFilterTests: XCTestCase {
         }
         durations.replaceSubrange(145..<150, with: [5.24, 4, 5.64, 3.44, 1.68])
         durations.insert(contentsOf: [4, 4, 4, 4, 3.88], at: 150)
+        return list(durations)
+    }
 
+    func testPTSOnlyAddsToPlaylistMatches() async throws {
+        let filter = try XCTUnwrap(HLSFilter(playlistWithFiveMatchesAndOnePTSCandidate(), base: base))
+        let matches = filter.candidates(deep: false)
+        XCTAssertEqual(matches.count, 5)
+        for mode in [FilterMode.enhanced, .deep] {
+            let cuts = await filter.removalRanges(mode: mode) { range in
+                range == (621..<626) ? .advertisement(621..<627) : .continuous
+            }
+            XCTAssertEqual(Set(cuts), Set(matches + [621..<627]))
+        }
+    }
+
+    func testPlaybackKeepsAllPlaylistMatchesWhenPTSIsUnavailable() async throws {
         // The local server serves the playlist but cannot satisfy segment range requests.
-        let source = try PlaylistServer(list(durations).joined(separator: "\n"))
+        let source = try PlaylistServer(playlistWithFiveMatchesAndOnePTSCandidate().joined(separator: "\n"))
         defer { source.stop() }
         let url = try await source.start()
         let account = Account(server: base, username: "", token: "")
         for mode in [FilterMode.enhanced, .deep] {
             let plan = await PlaybackPlan.make(url: url, account: account, mode: mode)
-            XCTAssertEqual(plan.removed, 19.88 + 4 * cadence.reduce(0, +), accuracy: 0.001)
+            XCTAssertEqual(plan.removed, 89.346664, accuracy: 0.001)
             let playlist = try XCTUnwrap(plan.server?.playlist)
             XCTAssertFalse(playlist.contains("/150.ts?"))
             XCTAssertFalse(playlist.contains("/517.ts?"))

@@ -49,13 +49,17 @@ struct HLSFilter {
         var items = [Clip]()
         var head = ["#EXTM3U"]
         var boundary = false, cue = false
+        var injectedEnd = 0
         var time = 0.0
         var i = 1
         let ad = try? NSRegularExpression(pattern: #"(?i)(?:^|[/.])(?:ads?|adjump|advert(?:isement|ising)?|sponsor(?:ed)?|redtraffic)(?:[./_-]|$)"#)
         while i < lines.count - 1 {
             let line = lines[i]
             i += 1
-            if line == "#EXT-X-DISCONTINUITY" { boundary = true }
+            if line == "# ppvod-ad-injected v1", lines[i] == "#EXT-X-DISCONTINUITY" {
+                // PPVOD brackets each insertion with two discontinuities. Ignore an unclosed block.
+                injectedEnd = lines[(i + 1)...].firstIndex(of: "#EXT-X-DISCONTINUITY") ?? 0
+            } else if line == "#EXT-X-DISCONTINUITY" { boundary = true }
             else if line == "#EXT-X-CUE-OUT" || line.hasPrefix("#EXT-X-CUE-OUT:") {
                 guard !cue else { return nil }
                 cue = true
@@ -68,7 +72,8 @@ struct HLSFilter {
                       !lines[i].hasPrefix("#"), let url = Self.resolve(lines[i], base: base) else { return nil }
                 let path = url.path
                 let match = ad?.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
-                items.append(Clip(url: url, duration: d, start: time, boundary: boundary, ad: match || cue))
+                let isAd = match || cue || i < injectedEnd
+                items.append(Clip(url: url, duration: d, start: time, boundary: boundary, ad: isAd))
                 boundary = false
                 time += d
                 i += 1
