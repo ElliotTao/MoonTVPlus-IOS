@@ -222,19 +222,20 @@ struct PlaybackPlan {
                     .map { String($0).trimmed }.filter { !$0.isEmpty }
                 if let child = HLSFilter.variant(lines, base: base) { next = child; continue }
                 guard let list = HLSFilter(lines, base: base) else { break }
-                var cuts = list.candidates(deep: false)
-                if mode == .deep {
-                    let extra = list.candidates(deep: true).filter { !cuts.contains($0) }
-                    // A maximum of four additional triplets; do not scan every segment.
-                    let checks = Array((cuts + extra).prefix(4))
-                    typealias ClipCheck = (Range<Int>, Bool?)
-                    await withTaskGroup(of: ClipCheck.self) { group in
-                        for range in checks {
-                            group.addTask { (range, await list.confirm(range, session: session)) }
-                        }
-                        for await (range, confirmed) in group {
-                            if confirmed == false { cuts.removeAll { $0 == range } }
-                            if confirmed == true && !cuts.contains(range) { cuts.append(range) }
+                let strictCandidates = list.candidates(deep: false)
+                let broadCandidates = list.candidates(deep: true).filter { !strictCandidates.contains($0) }
+                let checks = Array((strictCandidates + broadCandidates).prefix(4))
+                var cuts = [Range<Int>]()
+                await withTaskGroup(of: HLSFilter.PTSConfirmation.self) { group in
+                    for range in checks {
+                        group.addTask { await list.confirm(range, session: session) }
+                    }
+                    for await confirmation in group {
+                        switch confirmation {
+                        case .advertisement(let confirmedRange):
+                            if !cuts.contains(confirmedRange) { cuts.append(confirmedRange) }
+                        case .continuous, .uncertain:
+                            break
                         }
                     }
                 }
@@ -252,6 +253,12 @@ struct PlaybackPlan {
 }
 
 extension HLSFilter {
+    enum PTSConfirmation: Equatable {
+        case advertisement(Range<Int>)
+        case continuous
+        case uncertain
+    }
+
     // Video PES header in a TS payload-unit-start packet. The 33-bit clock
     // uses 90 kHz ticks, split by three marker bits.
     static func videoPTS(_ bytes: [UInt8]) -> Double? {
@@ -269,8 +276,8 @@ extension HLSFilter {
         return nil
     }
 
-    func confirm(_ range: Range<Int>, session: URLSession) async -> Bool? {
-        func probe(_ clip: Clip) async -> Double? {
+    func confirm(_ range: Range<Int>, session: URLSession) async -> PTSConfirmation {
+        let probe: @Sendable (Clip) async -> Double? = { clip in
             var request = URLRequest(url: clip.url, timeoutInterval: 3)
             request.setValue("bytes=0-16383", forHTTPHeaderField: "Range")
             guard let (stream, response) = try? await session.bytes(for: request),
@@ -284,16 +291,49 @@ extension HLSFilter {
             } catch { return nil }
             return Self.videoPTS(buffer)
         }
+        guard range.lowerBound > 0, range.upperBound < clips.count else { return .uncertain }
         let previous = clips[range.lowerBound - 1]
         async let before = probe(previous)
         async let first = probe(clips[range.lowerBound])
-        async let after = probe(clips[range.upperBound])
-        guard case let (a?, b?, c?) = await (before, first, after) else { return nil }
-        let expected = a + previous.duration
-        if abs(c - expected) < 0.5 && abs(b - expected) > 2 { return true }
-        if abs(b - expected) < 0.5 && abs(c - expected - clips[range].reduce(0.0, { $0 + $1.duration })) < 0.5 {
-            return false
+        let (beforePTS, firstPTS) = await (before, first)
+        guard let beforePTS, let firstPTS else { return .uncertain }
+        let expected = beforePTS + previous.duration
+        if abs(firstPTS - expected) <= 0.5 {
+            let afterPTS = await probe(clips[range.upperBound])
+            return classify(range, beforePTS: beforePTS, firstPTS: firstPTS,
+                            followingPTS: [afterPTS])
         }
-        return nil
+        guard abs(firstPTS - expected) > 2 else { return .uncertain }
+
+        let lastIndex = min(clips.count - 1, range.upperBound + 6)
+        var followingPTS = [Double?]()
+        for index in range.upperBound...lastIndex {
+            followingPTS.append(await probe(clips[index]))
+            let confirmation = classify(range, beforePTS: beforePTS, firstPTS: firstPTS,
+                                        followingPTS: followingPTS)
+            if case .advertisement = confirmation { return confirmation }
+        }
+        return .uncertain
+    }
+
+    func classify(_ range: Range<Int>, beforePTS: Double?, firstPTS: Double?,
+                  followingPTS: [Double?]) -> PTSConfirmation {
+        guard range.lowerBound > 0, range.upperBound < clips.count,
+              let beforePTS, let firstPTS else { return .uncertain }
+        let expected = beforePTS + clips[range.lowerBound - 1].duration
+        if abs(firstPTS - expected) <= 0.5 {
+            guard let firstFollowing = followingPTS.first, let afterPTS = firstFollowing else { return .uncertain }
+            let duration = clips[range].reduce(0.0) { $0 + $1.duration }
+            return abs(afterPTS - expected - duration) <= 0.5 ? .continuous : .uncertain
+        }
+        guard abs(firstPTS - expected) > 2 else { return .uncertain }
+
+        for (offset, pts) in followingPTS.enumerated() {
+            guard let pts else { continue }
+            if abs(pts - expected) <= 0.5 {
+                return .advertisement(range.lowerBound..<(range.upperBound + offset))
+            }
+        }
+        return .uncertain
     }
 }

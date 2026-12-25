@@ -47,6 +47,37 @@ final class HLSFilterTests: XCTestCase {
         XCTAssertNil(clean.render(removing: clean.candidates(deep: false)))
     }
 
+    func testPTSConfirmationIncludesAdvertisementTail() throws {
+        let normal = Array(repeating: [3.16, 4.28, 4.0, 4.0, 4.56], count: 126).flatMap { $0 }
+        var durations = normal
+        durations.insert(contentsOf: [4, 4, 4, 4, 4, 1], at: 150)
+        durations[149] = 5.28
+        let filter = try XCTUnwrap(HLSFilter(list(durations), base: base))
+        let candidates = filter.candidates(deep: true)
+        XCTAssertTrue(candidates.contains(150..<155))
+        XCTAssertTrue(Array(candidates.prefix(4)).contains(150..<155))
+        let candidate = try XCTUnwrap(candidates.first { $0 == (150..<155) })
+
+        let confirmed = filter.classify(candidate, beforePTS: 597.72, firstPTS: 1.48,
+                                        followingPTS: [21.48, 603.0])
+        XCTAssertEqual(confirmed, .advertisement(150..<156))
+        let rendered = try XCTUnwrap(filter.render(removing: [150..<156]))
+        XCTAssertEqual(rendered.seconds, 21, accuracy: 0.001)
+        XCTAssertTrue(rendered.text.contains("https://cdn.example/a/156.ts?sig=x%2By"))
+        XCTAssertFalse(rendered.text.contains("a/150.ts"))
+        XCTAssertFalse(rendered.text.contains("a/155.ts"))
+    }
+
+    func testPTSConfirmationKeepsContinuousOrUncertainSegments() throws {
+        let filter = try XCTUnwrap(HLSFilter(list(Array(repeating: 4.0, count: 80)), base: base))
+        let range = 20..<24
+        XCTAssertEqual(filter.classify(range, beforePTS: 80, firstPTS: 84, followingPTS: [100]), .continuous)
+        XCTAssertEqual(filter.classify(range, beforePTS: 80, firstPTS: 1.5,
+                                       followingPTS: [21.5, nil, 50]), .uncertain)
+        XCTAssertEqual(filter.classify(range, beforePTS: nil, firstPTS: 1.5,
+                                       followingPTS: [84]), .uncertain)
+    }
+
     func testMasterAndExclusions() {
         let master = ["#EXTM3U", "#EXT-X-STREAM-INF:BANDWIDTH=50", "lo.m3u8",
                       "#EXT-X-STREAM-INF:BANDWIDTH=120", "hi.m3u8"]

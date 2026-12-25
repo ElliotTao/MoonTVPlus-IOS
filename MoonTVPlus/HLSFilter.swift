@@ -9,7 +9,7 @@ enum FilterMode: String, CaseIterable {
 // Only process simple, complete VOD playlists. Sequence-dependent encryption,
 // byte ranges, external audio and live updates remain with the original player.
 struct HLSFilter {
-    struct Clip {
+    struct Clip: Sendable {
         let url: URL
         let duration: Double
         let start: Double
