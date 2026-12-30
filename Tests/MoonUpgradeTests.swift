@@ -276,6 +276,64 @@ final class MoonUpgradeTests: XCTestCase {
         XCTAssertEqual(result.first?.first?.key, "one+7")
     }
 
+    func testFilmTitleNormalizationHandlesSeasonFormatsAndPunctuation() {
+        let titles = ["黑镜 第四季", "黑镜第4季", "黑镜第四季", "黑镜Ｓ０４", "黑镜 Season 4", "黑镜 4季"]
+        XCTAssertEqual(Set(titles.map(Film.normalized)).count, 1)
+        XCTAssertEqual(Film.normalized("黑镜 第十二季"), Film.normalized("黑镜 S12"))
+        XCTAssertEqual(Film.normalized("黑镜 第二十一季"), Film.normalized("黑镜 Season 21"))
+        XCTAssertEqual(Film.normalized("哈利·波特与魔法石"), Film.normalized("哈利 波特与魔法石"))
+        XCTAssertEqual(Film.normalized("Ａ：Ｂ－Ｃ"), Film.normalized("abc"))
+        XCTAssertNotEqual(Film.normalized("A+B"), Film.normalized("AB"))
+        XCTAssertNotEqual(Film.normalized("Cars 4"), Film.normalized("Car S04"))
+        XCTAssertEqual(FilmTitle("黑镜 第四季").searchAlternative, "黑镜")
+        XCTAssertEqual(FilmTitle("哈利·波特与魔法石").searchAlternative, "哈利波特与魔法石")
+    }
+
+    func testYearSuffixRequiresAnExactBaseTitle() {
+        let movie = FilmTitle("哈利·波特与魔法石")
+        XCTAssertEqual(FilmTitle("哈利·波特与魔法石2026").match(movie), .yearSuffix)
+        XCTAssertNil(FilmTitle("哈利·波特与魔法石外传2026").match(movie))
+        XCTAssertNil(FilmTitle("哈利·波特与魔法石2026").match(FilmTitle("哈利·波特与魔法石2025")))
+        XCTAssertEqual(FilmTitle("19172026").match(FilmTitle("1917")), .yearSuffix)
+        XCTAssertEqual(FilmTitle("黑镜 S042026").match(FilmTitle("黑镜 第四季")), .yearSuffix)
+        XCTAssertEqual(Film.normalized("１９１７"), "1917")
+        XCTAssertEqual(Film.normalized("1984"), "1984")
+        XCTAssertNil(FilmTitle("1984").withoutYearSuffix)
+        XCTAssertNotEqual(Film.normalized("1917"), Film.normalized("19172026"))
+    }
+
+    func testGroupingRequiresAnUnsuffixedTitleInTheSameYear() throws {
+        let json = """
+        [{"title":"哈利·波特与魔法石2026","source":"one","id":"7","year":"2001"},
+         {"title":"哈利波特与魔法石","source":"two","id":"8","year":"2001"},
+         {"title":"哈利波特与魔法石2026","source":"one","id":"9","year":"2024"},
+         {"title":"哈利波特与魔法石2025","source":"two","id":"10","year":"2024"}]
+        """
+        let result = Film.grouped(try JSONDecoder().decode([Video].self, from: Data(json.utf8)))
+        XCTAssertEqual(result.map { $0.sources.count }, [2, 1, 1])
+        XCTAssertEqual(result.first?.sources.map(\.key), ["one+7", "two+8"])
+        XCTAssertEqual(result.first?.title, "哈利波特与魔法石")
+    }
+
+    func testGroupingAndHistoryKeepSeasonsAndYearsSeparate() throws {
+        let json = """
+        [{"title":"黑镜 第四季","source":"one","id":"1","year":2017},
+         {"title":"黑镜 S04","source":"two","id":"2","year":2017},
+         {"title":"黑镜第三季","source":"three","id":"3","year":2017},
+         {"title":"黑镜第4季","source":"four","id":"4","year":2020}]
+        """
+        let videos = try JSONDecoder().decode([Video].self, from: Data(json.utf8))
+        let films = Film.grouped(videos)
+        XCTAssertEqual(films.map { $0.sources.count }, [2, 1, 1])
+        let film = try XCTUnwrap(films.first)
+        var entry = WatchEntry(videos[1])
+        XCTAssertTrue(film.matches(entry))
+        entry.title = "黑镜第四季2026"
+        XCTAssertTrue(film.matches(entry))
+        XCTAssertFalse(film.matches(WatchEntry(videos[2])))
+        XCTAssertFalse(film.matches(WatchEntry(videos[3])))
+    }
+
     func testFilterQuery() {
         let show = BrowseFilter(channel: .show).query(start: 25)
         XCTAssertEqual(show["kind"], "tv")

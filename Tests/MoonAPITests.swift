@@ -64,6 +64,53 @@ private final class MockSite: URLProtocol {
         case "/api/search" where auth == "Bearer sources":
             XCTAssertEqual(url.query, "q=Film")
             body = #"{"results":[{"id":7,"title":"Film","source":"s","year":2025},{"id":8,"title":"Film","source":"other","year":1999}]}"#
+        case "/api/search" where auth == "Bearer variants":
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
+            switch query {
+            case "黑镜 第四季":
+                body = #"{"results":[{"id":1,"title":"黑镜第4季","source":"one","year":2017}]}"#
+            case "黑镜":
+                body = """
+                {"results":[
+                    {"id":1,"title":"黑镜第四季","source":"one","year":2017},
+                    {"id":1,"title":"黑镜 S04","source":"two","year":2017},
+                    {"id":2,"title":"Black Mirror Season 4","source":"three","year":2017,"douban_id":42},
+                    {"id":3,"title":"黑镜第三季","source":"one","year":2017,"douban_id":42},
+                    {"id":4,"title":"黑镜 第五季","source":"one","year":2017},
+                    {"id":5,"title":"黑镜","source":"one","year":2017},
+                    {"id":6,"title":"黑镜第四季 特别篇","source":"one","year":2017},
+                    {"id":7,"title":"黑镜第四季","source":"one","year":2016,"douban_id":42}
+                ]}
+                """
+            case "哈利·波特与魔法石":
+                body = #"{"results":[]}"#
+            case "哈利波特与魔法石":
+                body = """
+                {"results":[
+                    {"id":3,"title":"哈利·波特与魔法石2026","source":"one","year":2001},
+                    {"id":4,"title":"哈利·波特与魔法石2026","source":"two","year":2026},
+                    {"id":5,"title":"哈利波特与魔法石2026","source":"three"}
+                ]}
+                """
+            case "孤岛 第十季":
+                body = #"{"results":[{"id":6,"title":"孤岛第10季","source":"one","year":2026}]}"#
+            case "孤岛 第九季", "孤岛":
+                status = 503
+                body = #"{"error":"搜索暂时不可用"}"#
+            case "魔法石":
+                body = """
+                {"results":[
+                    {"id":1,"title":"别名","source":"a","year":2001,"douban_id":43},
+                    {"id":2,"title":"魔法石2026","source":"b","year":2001},
+                    {"id":3,"title":"魔法石","source":"c"},
+                    {"id":4,"title":"魔法石","source":"d","year":2001}
+                ]}
+                """
+            default:
+                XCTFail("Unexpected query: \(query ?? "")")
+                status = 400
+                body = #"{"error":"unexpected query"}"#
+            }
         case "/api/source-detail" where auth == "Bearer unavailable":
             status = 503
             body = #"{"error":"片源不可用"}"#
@@ -276,6 +323,50 @@ final class MoonAPITests: XCTestCase {
         XCTAssertEqual(refreshed.map(\.key), ["playing+1", "s+7"])
         let again = try await api.refreshedSources(for: film, keeping: refreshed.last)
         XCTAssertEqual(again.map(\.key), ["s+7"])
+    }
+
+    @MainActor
+    func testSourceRefreshSearchesTitleVariantsAndValidatesAppendedYear() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!,
+                              username: "guest", token: "variants")
+        let api = MoonAPI(account: account, configuration: config) { _ in }
+
+        let season = Film(id: "42", title: "黑镜 第四季", poster: "", year: "2017", rate: "")
+        let seasonSources = try await api.sources(for: season)
+        XCTAssertEqual(seasonSources.map(\.key), ["one+1", "two+1", "three+2"])
+        XCTAssertEqual(seasonSources.first?.title, "黑镜第4季")
+
+        let movie = Film(id: "43", title: "哈利·波特与魔法石", poster: "", year: "2001", rate: "")
+        let manual = try await api.search(movie.title)
+        XCTAssertTrue(manual.isEmpty)
+        let movieSources = try await api.refreshedSources(for: movie, keeping: nil)
+        XCTAssertEqual(movieSources.map(\.key), ["one+3", "three+5"])
+    }
+
+    @MainActor
+    func testSourceSelectionPrefersSameYearThenExactTitle() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!, username: "guest", token: "variants")
+        let api = MoonAPI(account: account, configuration: config) { _ in }
+        let movie = Film(id: "43", title: "魔法石", poster: "", year: "2001", rate: "")
+        let sources = try await api.sources(for: movie)
+        XCTAssertEqual(sources.map(\.key), ["d+4", "b+2", "a+1", "c+3"])
+    }
+
+    @MainActor
+    func testSourceRefreshToleratesOneFailedQueryAndReportsTotalFailure() async throws {
+        let account = Account(server: URL(string: "https://tv.example.org")!, username: "guest", token: "variants")
+        let api = MoonAPI(account: account, configuration: config) { _ in }
+        let available = Film(id: "44", title: "孤岛 第十季", poster: "", year: "2026", rate: "")
+        let matches = try await api.sources(for: available)
+        XCTAssertEqual(matches.map(\.key), ["one+6"])
+
+        let unavailable = Film(id: "45", title: "孤岛 第九季", poster: "", year: "2026", rate: "")
+        do {
+            _ = try await api.sources(for: unavailable)
+            XCTFail("Both queries failed")
+        } catch AppError.message(let reason) {
+            XCTAssertEqual(reason, "搜索暂时不可用")
+        }
     }
 
     @MainActor

@@ -252,14 +252,53 @@ extension MoonAPI {
         return try await refreshedSources(for: film, keeping: nil)
     }
 
-    func refreshedSources(for film: Film, keeping current: Video?) async throws -> [Video] {
-        let found = try await search(film.title)
-        let matches = found.filter { Film.normalized($0.title) == Film.normalized(film.title) }
-        var result = matches.filter { $0.year == film.year }
-        if result.isEmpty {
-            result = film.year.isEmpty && Set(matches.map(\.year)).count == 1
-                ? matches : matches.filter { $0.year.isEmpty }
+    private func sourceSearch(_ query: String) async throws -> Result<[Video], Error> {
+        do { return .success(try await search(query)) }
+        catch AppError.expired { throw AppError.expired }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            return .failure(error)
         }
+    }
+
+    private func sourceCandidates(for film: Film, title: FilmTitle) async throws -> [Video] {
+        let original = film.title.trimmed
+        guard !original.isEmpty else { return [] }
+        guard film.sources.isEmpty, !film.douban.isEmpty else { return try await search(original) }
+        let alternative = title.searchAlternative
+        guard !alternative.isEmpty, alternative != original.lowercased() else { return try await search(original) }
+
+        async let primary = sourceSearch(original)
+        async let secondary = sourceSearch(alternative)
+        switch try await (primary, secondary) {
+        case let (.success(first), .success(second)): return first + second
+        case let (.success(videos), _), let (_, .success(videos)): return videos
+        case let (.failure(error), .failure): throw error
+        }
+    }
+
+    func refreshedSources(for film: Film, keeping current: Video?) async throws -> [Video] {
+        let title = FilmTitle(film.title)
+        let found = try await sourceCandidates(for: film, title: title)
+        try Task.checkCancellation()
+        var groups = [FilmTitle.Match: [Video]]()
+        for video in found {
+            let sameDouban = !film.douban.isEmpty && film.douban != "0" && video.douban == film.douban
+            if let match = FilmTitle(video.title).match(title, sameDouban: sameDouban) {
+                groups[match, default: []].append(video)
+            }
+        }
+        let matches = FilmTitle.Match.allCases.flatMap { groups[$0] ?? [] }
+        let undated = matches.filter { $0.year.isEmpty }
+        var result: [Video]
+        if film.year.isEmpty {
+            result = Set(matches.map(\.year)).count == 1 ? matches : undated
+        } else {
+            result = matches.filter { $0.year == film.year } + undated
+        }
+        var seen = Set<String>()
+        result = result.filter { seen.insert($0.id).inserted }
         // A source can still be playable even if it drops out of the latest search.
         if let current, !result.contains(where: { $0.id == current.id }) {
             result.insert(current, at: 0)

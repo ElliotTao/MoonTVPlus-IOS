@@ -72,20 +72,40 @@ struct Film: Hashable, Identifiable {
     }
 
     static func normalized(_ title: String) -> String {
-        title.lowercased().filter { !$0.isWhitespace }
+        FilmTitle(title).normalized
     }
 
     static func grouped(_ results: [Video]) -> [Film] {
-        let groups = Dictionary(grouping: results) { normalized($0.title) + "\n" + $0.year }
-        return results.compactMap { result in
-            let group = groups[normalized(result.title) + "\n" + result.year] ?? []
-            guard group.first?.id == result.id else { return nil }
-            return Film(result, choices: group)
+        struct Key: Hashable {
+            let title: String
+            let year: String
         }
+        let titles = results.map { FilmTitle($0.title) }
+        let keys = zip(titles, results).map { Key(title: $0.normalized, year: $1.year) }
+        let originals = Dictionary(zip(keys, results), uniquingKeysWith: { first, _ in first })
+        var indices = [Key: Int]()
+        var films = [Film]()
+        for (index, video) in results.enumerated() {
+            var key = keys[index]
+            // Only a real, same-year result can anchor a suffix variant.
+            if let base = titles[index].withoutYearSuffix {
+                let candidate = Key(title: base, year: video.year)
+                if originals[candidate] != nil { key = candidate }
+            }
+            if let group = indices[key] {
+                films[group].sources.append(video)
+            } else {
+                indices[key] = films.count
+                var film = Film(video)
+                film.title = originals[key]?.title ?? video.title
+                films.append(film)
+            }
+        }
+        return films
     }
 
     func matches(_ entry: WatchEntry) -> Bool {
-        Self.normalized(entry.title) == Self.normalized(title) && (entry.year ?? "") == year
+        (entry.year ?? "") == year && FilmTitle(entry.title).match(FilmTitle(title)) != nil
     }
 }
 
