@@ -92,11 +92,56 @@ struct CoverBorder: View {
     }
 }
 
+// Let the enclosing scroll views cancel a pending tap or long press when a pan begins.
+private struct CoverGestures: UIViewRepresentable {
+    @Binding var pressing: Bool
+    let tap: () -> Void
+    let hold: () -> Void
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        let hold = UILongPressGestureRecognizer(target: view, action: #selector(Surface.held(_:)))
+        hold.minimumPressDuration = 0.5
+        hold.allowableMovement = 8
+        let tap = UITapGestureRecognizer(target: view, action: #selector(Surface.tapped))
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(hold)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ view: Surface, context: Context) {
+        view.gestures = self
+        view.isUserInteractionEnabled = context.environment.isEnabled
+    }
+
+    final class Surface: UIView {
+        var gestures: CoverGestures?
+
+        @objc func tapped() { gestures?.tap() }
+        @objc func held(_ recognizer: UILongPressGestureRecognizer) {
+            if recognizer.state == .began { gestures?.hold() }
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            gestures?.pressing = true
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            gestures?.pressing = false
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            gestures?.pressing = false
+        }
+    }
+}
+
 struct CoverLink<Content: View>: View {
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var library: Library
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var pressing = false
+    @State private var pressing = false
     @State private var origin = UUID()
     let film: Film
     var resume = false
@@ -122,25 +167,22 @@ struct CoverLink<Content: View>: View {
     var body: some View {
         let cover = content()
             .contentShape(Rectangle())
-            .onTapGesture { openCover() }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(film.title)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { openCover() }
         if allowsLongPress {
             let highlighted = pressing || router.action?.origin == origin
-            // Let the enclosing scroll view handle pans that start on the cover.
-            cover.simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.5, maximumDistance: 8)
-                    .updating($pressing) { down, state, _ in state = down }
-                    .onEnded { _ in actions() }
-            )
+            cover.overlay {
+                CoverGestures(pressing: $pressing, tap: openCover, hold: actions)
+                    .accessibilityHidden(true)
+            }
             .environment(\.coverHighlighted, highlighted)
             .scaleEffect(highlighted && !reduceMotion ? 0.96 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: highlighted)
             .accessibilityAction(named: "更多操作") { actions() }
         } else {
-            cover
+            cover.onTapGesture { openCover() }
         }
     }
 }
