@@ -100,7 +100,7 @@ struct PlayerScreen: View {
                 show(SystemVolume.hint(for: value))
             }
             .onChange(of: phase) { value in
-                if value != .active { engine.setBoosting(false) }
+                if value != .active { engine.rate.hold(false) }
                 if value == .inactive { engine.configurePicture() }
                 if value == .background {
                     save()
@@ -244,7 +244,7 @@ struct PlayerScreen: View {
                                  tap: { reveal(!controls) }, doubleTap: doubleTap, hold: pressing, drag: drag)
                     .padding(.top, controls || engine.failure != nil ? 58 : 0)
                     .padding(.bottom, controls ? 110 : 0)
-                    .onDisappear { engine.setBoosting(false) }
+                    .onDisappear { engine.rate.hold(false) }
             }
             if !locked && (controls || engine.failure != nil) {
                 VStack(spacing: 0) {
@@ -614,7 +614,7 @@ struct PlayerScreen: View {
     }
 
     private func pressing(_ down: Bool) {
-        engine.setBoosting(down && engine.playing && phase == .active && !closing)
+        engine.rate.hold(down && engine.playing && phase == .active && !closing)
     }
 
     private func commit() {
@@ -764,6 +764,7 @@ struct PlayerScreen: View {
 
 @MainActor
 final class PlaybackHints: ObservableObject {
+    static let boostText = "2× 倍速播放"
     @Published private(set) var text = ""
     private var clearAt = Date.distantPast
     private var showingBoost = false
@@ -778,7 +779,7 @@ final class PlaybackHints: ObservableObject {
         if down {
             showingBoost = true
             clearAt = now.addingTimeInterval(1.5)
-            text = "2× 倍速播放"
+            text = Self.boostText
         } else if showingBoost {
             clear()
         }
@@ -799,13 +800,38 @@ private struct PlaybackFeedback: View {
     let loading: Bool
 
     var body: some View {
-        if !hints.text.isEmpty {
-            Text(hints.text).font(.headline.monospacedDigit())
-                .padding(.horizontal, 22).padding(.vertical, 14)
-                .background(.black.opacity(0.76), in: Capsule())
-        } else if loading {
-            ProgressView().controlSize(.large)
+        ZStack {
+            HintLabel(text: hints.text).fixedSize()
+            if hints.text.isEmpty && loading { ProgressView().controlSize(.large) }
         }
+    }
+}
+
+// Measure the boost label when the player appears. The first press only unhides it.
+private struct HintLabel: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .white
+        label.textAlignment = .center
+        label.backgroundColor = .black.withAlphaComponent(0.76)
+        label.clipsToBounds = true
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        let message = text.isEmpty ? PlaybackHints.boostText : text
+        if label.text != message { label.text = message }
+        label.isHidden = text.isEmpty
+        label.layer.cornerRadius = label.intrinsicContentSize.height / 2 + 14
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        let size = uiView.intrinsicContentSize
+        return CGSize(width: size.width + 44, height: size.height + 28)
     }
 }
 

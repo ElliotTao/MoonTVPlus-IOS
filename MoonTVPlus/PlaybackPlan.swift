@@ -121,18 +121,13 @@ struct PlaybackPlan {
         let filtered: Bool
     }
 
-    func attempts(autoPicture: Bool) -> [Attempt] {
-        // Prefer an AVPlayerLayer for automatic PiP, but keep the filtered timeline on fallback.
-        let formats = ["m3u8", "m3u", "mp4", "m4v", "mov"]
-        let nativeSource = original.scheme?.lowercased() == "https" &&
-            (formats.contains(original.pathExtension.lowercased()) || mayBePlaylist)
-        var result = [Attempt]()
-        for useFilter in filtered == nil ? [false] : [true, false] {
-            let nativeFirst = autoPicture && (useFilter || nativeSource)
-            let order = cookie != nil ? [true] : [nativeFirst, !nativeFirst]
-            result += order.map { Attempt(native: $0, filtered: useFilter) }
+    var attempts: [Attempt] {
+        // KSMEPlayer keeps the audio engine running through rate changes and supports
+        // sample-buffer PiP. Only AVFoundation handles our site-scoped cookies.
+        let players = cookie == nil ? [false, true] : [true]
+        return (filtered == nil ? [false] : [true, false]).flatMap { useFilter in
+            players.map { Attempt(native: $0, filtered: useFilter) }
         }
-        return result
     }
 
     var castURL: URL? {

@@ -3,18 +3,26 @@ import XCTest
 @testable import MoonTVPlus
 
 final class HLSFilterTests: XCTestCase {
+    func testOnlySkipsFramesAlreadyBehindTheAudioClock() {
+        XCTAssertFalse(PlaybackOptions.shouldSkipNextFrame(diff: 0.01, fps: 60, frameCount: 3))
+        XCTAssertFalse(PlaybackOptions.shouldSkipNextFrame(diff: -0.03, fps: 30, frameCount: 3))
+        XCTAssertTrue(PlaybackOptions.shouldSkipNextFrame(diff: -0.03, fps: 60, frameCount: 3))
+        XCTAssertFalse(PlaybackOptions.shouldSkipNextFrame(diff: -0.03, fps: 60, frameCount: 1))
+        XCTAssertFalse(PlaybackOptions.shouldSkipNextFrame(diff: -0.03, fps: 0, frameCount: 3))
+    }
+
     @MainActor
     func testHoldRestoresSelectedRate() {
         let engine = PlaybackEngine()
         engine.rate.select(1.25)
-        engine.setBoosting(true)
+        engine.rate.hold(true)
         XCTAssertEqual(engine.effectiveSpeed, 2)
-        engine.setBoosting(false)
+        engine.rate.hold(false)
         XCTAssertEqual(engine.effectiveSpeed, 1.25)
-        engine.setBoosting(true)
+        engine.rate.hold(true)
         engine.pause()
         XCTAssertEqual(engine.effectiveSpeed, 1.25)
-        engine.setBoosting(true)
+        engine.rate.hold(true)
         engine.stop()
         XCTAssertEqual(engine.effectiveSpeed, 1.25)
     }
@@ -53,12 +61,12 @@ final class HLSFilterTests: XCTestCase {
     }
 
     @MainActor
-    func testHoldDoesNotInvalidatePlayerScreen() {
+    func testHoldDoesNotPublishEngineChanges() {
         let engine = PlaybackEngine()
         var redraws = 0
         let token = engine.objectWillChange.sink { redraws += 1 }
-        engine.setBoosting(true)
-        engine.setBoosting(false)
+        engine.rate.hold(true)
+        engine.rate.hold(false)
         token.cancel()
         XCTAssertEqual(redraws, 0)
     }

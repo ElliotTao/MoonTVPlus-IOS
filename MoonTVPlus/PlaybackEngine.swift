@@ -8,14 +8,12 @@ import SwiftUI
 final class PlaybackRate: ObservableObject {
     @Published private(set) var selected: Float = 1
     @Published private(set) var boosting = false
-    var effective: Float { target(holding: boosting) }
+    var effective: Float { boosting ? 2 : selected }
     private let apply: (Float) -> Void
 
     init(apply: @escaping (Float) -> Void) {
         self.apply = apply
     }
-
-    func target(holding: Bool) -> Float { holding ? 2 : selected }
 
     func select(_ speed: Float) {
         guard selected != speed else { return }
@@ -26,9 +24,28 @@ final class PlaybackRate: ObservableObject {
     func hold(_ down: Bool) {
         guard boosting != down else { return }
         // Set the rate before publishing the hint and accessibility updates.
-        let next = target(holding: down)
-        if next != effective { apply(next) }
+        if selected != 2 { apply(down ? 2 : selected) }
         boosting = down
+    }
+}
+
+final class PlaybackOptions: KSOptions {
+    // The current frame will be rendered. Skip its successor only if it is already
+    // more than half a frame late, using the same tolerance as KSPlayer's clock.
+    static func shouldSkipNextFrame(diff: TimeInterval, fps: Double, frameCount: Int) -> Bool {
+        frameCount > 1 && fps > 0 && diff * fps < -1.5
+    }
+
+    override func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double,
+                                 frameCount: Int) -> (Double, ClockProcessType) {
+        let (diff, action) = super.videoClockSync(main: main, nextVideoTime: nextVideoTime,
+                                                 fps: fps, frameCount: frameCount)
+        // At 2× a 60 fps source needs two frames per display tick. KSPlayer normally
+        // skips at most every other tick, so the picture can keep falling behind audio.
+        if case .next = action, Self.shouldSkipNextFrame(diff: diff, fps: fps, frameCount: frameCount) {
+            return (diff, .dropNextFrame)
+        }
+        return (diff, action)
     }
 }
 
@@ -103,33 +120,17 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     private var resumeAt = 0.0
     private(set) var ended = false
     private var filtered = false
-    #if DEBUG
-    private let rateTrace = PlaybackRateTrace()
-    #endif
 
     private func applyRate(_ target: Float) {
         guard let player, player.isReadyToPlay, player.playbackRate != target else { return }
         player.playbackRate = target
     }
 
-    func setBoosting(_ down: Bool) {
-        guard rate.boosting != down else { return }
-        #if DEBUG
-        if let player {
-            rateTrace.measure(player, down: down, target: rate.target(holding: down)) {
-                rate.hold(down)
-            }
-            return
-        }
-        #endif
-        rate.hold(down)
-    }
-
     func open(_ plan: PlaybackPlan, at start: Double) {
         self.plan = plan
         resumeAt = start
         playing = true
-        attempts = plan.attempts(autoPicture: autoPicture && AVPictureInPictureController.isPictureInPictureSupported())
+        attempts = plan.attempts
         launchNext()
     }
 
@@ -148,7 +149,9 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         duration = 0
         loading = true
         ended = false
-        let options = KSOptions()
+        // Use the display refresh rate. Matching the source fps caps 2× video at 1×.
+        KSOptions.preferredFrame = false
+        let options = PlaybackOptions()
         options.canStartPictureInPictureAutomaticallyFromInline = autoPicture
         KSOptions.logLevel = .panic
         // KSPlayer's userAgent applies only to FFmpeg. AVFoundation reads avOptions.
@@ -166,9 +169,6 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         if attempt.native { engine = KSAVPlayer(url: url, options: options) }
         else { engine = KSMEPlayer(url: url, options: options) }
         player = engine
-        #if DEBUG
-        rateTrace.attach(engine, filtered: filtered)
-        #endif
         surface = engine.view
         engine.contentMode = contentMode
         engine.delegate = self
@@ -188,9 +188,6 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     private func releasePlayer() {
-        #if DEBUG
-        rateTrace.cancelSample()
-        #endif
         seeking = UUID()
         timeout?.cancel()
         if pipActive { player?.pipController?.stopPictureInPicture() }
@@ -274,10 +271,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     func pause() {
         playing = false
         player?.pause()
-        setBoosting(false)
-        #if DEBUG
-        rateTrace.cancelSample()
-        #endif
+        rate.hold(false)
     }
 
     func seekFromOriginal(_ seconds: Double) {
@@ -286,9 +280,6 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     func seek(_ seconds: Double) {
         guard let player, player.isReadyToPlay, duration > 0, seconds.isFinite else { return }
-        #if DEBUG
-        rateTrace.cancelSample()
-        #endif
         let target = max(0, min(seconds, duration - 0.1))
         ended = false
         objectWillChange.send()
@@ -404,9 +395,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     func changeLoadState(player: some MediaPlayerProtocol) {
         guard player === self.player else { return }
-        #if DEBUG
-        rateTrace.loadChanged(player)
-        #endif
+        if player is KSMEPlayer { configuredPicture?.invalidatePlaybackState() }
         tick()
     }
     func changeBuffering(player: some MediaPlayerProtocol, progress: Int) {}
@@ -416,10 +405,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         guard player === self.player else { return }
         if error != nil || !player.isReadyToPlay { recover(); return }
         ended = true
-        setBoosting(false)
-        #if DEBUG
-        rateTrace.cancelSample()
-        #endif
+        rate.hold(false)
         playing = false
         loading = false
     }
