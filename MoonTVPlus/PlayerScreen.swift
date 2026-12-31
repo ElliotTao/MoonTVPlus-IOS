@@ -34,6 +34,7 @@ struct PlayerScreen: View {
     @State private var preview: Double?
     @GestureState private var scrubTime: Double? = nil
     @State private var origin = 0.0
+    @State private var draggingVolume = false
     @State private var brightness: CGFloat?
     @State private var wasPortrait: Bool?
     @State private var locked = false
@@ -93,6 +94,19 @@ struct PlayerScreen: View {
                 if choices.count <= 1 { await refreshSources() }
             }
             .onReceive(timer, perform: tick)
+            .onReceive(systemVolume.changes) { value in
+                guard phase == .active, !closing, cast.device == nil, !draggingVolume else { return }
+                show(SystemVolume.hint(for: value))
+            }
+            .onChange(of: engine.boosting) { boosting in
+                let message = "2× 倍速播放"
+                if boosting {
+                    hint = message
+                    clearAt = Date().addingTimeInterval(1.5)
+                } else if hint == message {
+                    hint = ""
+                }
+            }
             .onChange(of: phase) { value in
                 if value != .active && engine.boosting { engine.boosting = false }
                 if value == .inactive { engine.configurePicture() }
@@ -273,8 +287,8 @@ struct PlayerScreen: View {
                     Spacer()
                 }.padding(.leading, 10).zIndex(2)
             }
-            if engine.boosting || !hint.isEmpty {
-                Text(engine.boosting ? "2× 倍速播放" : hint).font(.headline.monospacedDigit())
+            if !hint.isEmpty {
+                Text(hint).font(.headline.monospacedDigit())
                     .padding(.horizontal, 22).padding(.vertical, 14)
                     .background(.black.opacity(0.76), in: Capsule()).allowsHitTesting(false)
             }
@@ -614,7 +628,6 @@ struct PlayerScreen: View {
     }
 
     private func pressing(_ down: Bool) {
-        hint = ""
         engine.boosting = down && engine.playing
     }
 
@@ -625,6 +638,7 @@ struct PlayerScreen: View {
     }
 
     private func drag(_ action: PlaybackGestures.Action, _ delta: CGFloat, _ state: UIGestureRecognizer.State) {
+        if action == .volume { draggingVolume = state == .began || state == .changed }
         if state == .cancelled || state == .failed { preview = nil; return }
         switch action {
         case .seek:
@@ -643,7 +657,7 @@ struct PlayerScreen: View {
             if state == .began { origin = Double(systemVolume.current); return }
             let value = SystemVolume.target(from: Float(origin), delta: delta)
             if systemVolume.set(value) {
-                show("音量   \(Int((value * 100).rounded()))%")
+                show(SystemVolume.hint(for: value))
             } else {
                 show("当前设备无法调节系统音量")
             }

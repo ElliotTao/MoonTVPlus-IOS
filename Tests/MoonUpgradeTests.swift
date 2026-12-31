@@ -245,6 +245,14 @@ final class MoonUpgradeTests: XCTestCase {
     }
 
     @MainActor
+    func testVolumeHintRoundsSystemStepsToWholePercentages() {
+        XCTAssertEqual(SystemVolume.hint(for: 0), "音量   0%")
+        XCTAssertEqual(SystemVolume.hint(for: 0.0625), "音量   6%")
+        XCTAssertEqual(SystemVolume.hint(for: 0.125), "音量   13%")
+        XCTAssertEqual(SystemVolume.hint(for: 1), "音量   100%")
+    }
+
+    @MainActor
     func testVolumeDragUsesCurrentOutputAndClampsAtBothEnds() {
         XCTAssertEqual(SystemVolume.target(from: 0.25, delta: 0.125), 0.375)
         XCTAssertEqual(SystemVolume.target(from: 0.75, delta: -0.125), 0.625)

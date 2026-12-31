@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import MediaPlayer
 import SwiftUI
 
@@ -13,6 +14,17 @@ final class SystemVolume: ObservableObject {
     }()
 
     var current: Float { AVAudioSession.sharedInstance().outputVolume }
+
+    // Use the initial reading as a baseline without showing a hint on entry.
+    let changes = AVAudioSession.sharedInstance()
+        .publisher(for: \.outputVolume, options: [.initial, .new])
+        .removeDuplicates()
+        .dropFirst()
+        .receive(on: DispatchQueue.main)
+
+    static func hint(for value: Float) -> String {
+        "音量   \(Int((value * 100).rounded()))%"
+    }
 
     static func target(from start: Float, delta: CGFloat) -> Float {
         min(1, max(0, start + Float(delta)))
