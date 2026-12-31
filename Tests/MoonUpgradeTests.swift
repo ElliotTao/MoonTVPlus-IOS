@@ -372,6 +372,85 @@ final class MoonUpgradeTests: XCTestCase {
         XCTAssertNil(CatalogResult(schedule: page.films).nextStart(after: 0, added: 5))
     }
 
+    private func catalogPage(_ ids: Int...) throws -> CatalogResult {
+        let entries = ids.map { ["id": String($0), "title": "Film \($0)"] }
+        let data = try JSONSerialization.data(withJSONObject: ["items": entries])
+        return try JSONDecoder().decode(CatalogResult.self, from: data)
+    }
+
+    func testReturningToBrowseKeepsFivePagesAndResumesAtNextOffset() throws {
+        let request = BrowsePages.Request(filter: BrowseFilter(channel: .movie), routes: DoubanRoutes())
+        var pages = BrowsePages()
+        let first = try XCTUnwrap(pages.firstPage(for: request, cached: []))
+        pages.finish(first, page: try catalogPage(1, 2))
+        for start in [2, 4, 6, 8] {
+            let load = try XCTUnwrap(pages.nextPage(for: request, start: start))
+            pages.finish(load, page: try catalogPage(start + 1, start + 2))
+        }
+        for _ in 0..<3 {
+            XCTAssertNil(pages.firstPage(for: request, cached: []))
+            XCTAssertEqual(pages.films.map(\.douban), (1...10).map(String.init))
+            XCTAssertEqual(pages.nextStart, 10)
+        }
+        let sixth = try XCTUnwrap(pages.nextPage(for: request, start: 10))
+        pages.finish(sixth, page: try catalogPage(10, 11))
+        XCTAssertEqual(pages.films.count, 11)
+        XCTAssertEqual(pages.nextStart, 12)
+    }
+
+    func testBrowseRestartsCancelledPageAndIgnoresLateCompletion() throws {
+        let request = BrowsePages.Request(filter: BrowseFilter(channel: .tv), routes: DoubanRoutes())
+        var pages = BrowsePages()
+        let cached = try catalogPage(9).films
+        let initial = try XCTUnwrap(pages.firstPage(for: request, cached: cached))
+        pages.finish(initial)
+        XCTAssertEqual(pages.films, cached)
+        let resumed = try XCTUnwrap(pages.firstPage(for: request, cached: cached))
+        pages.finish(resumed, page: try catalogPage(1))
+
+        let interrupted = try XCTUnwrap(pages.nextPage(for: request, start: 1))
+        XCTAssertNil(pages.firstPage(for: request, cached: cached))
+        let retry = try XCTUnwrap(pages.nextPage(for: request, start: 1))
+        pages.finish(interrupted, page: try catalogPage(99))
+        XCTAssertEqual(pages.pending, retry)
+        pages.finish(retry, error: "offline")
+        XCTAssertEqual(pages.failure?.start, 1)
+        XCTAssertEqual(pages.nextStart, 1)
+        let next = try XCTUnwrap(pages.nextPage(for: request, start: 1))
+        pages.finish(next, page: try catalogPage(2))
+        XCTAssertEqual(pages.films.map(\.douban), ["1", "2"])
+        XCTAssertNil(pages.failure)
+    }
+
+    func testBrowseRefreshAndFilterOrRouteChanges() throws {
+        var filter = BrowseFilter(channel: .show)
+        let request = BrowsePages.Request(filter: filter, routes: DoubanRoutes())
+        var pages = BrowsePages()
+        let first = try XCTUnwrap(pages.firstPage(for: request, cached: []))
+        pages.finish(first, page: try catalogPage(1, 2))
+        let refresh = try XCTUnwrap(pages.firstPage(for: request, refresh: true, cached: []))
+        XCTAssertNil(pages.nextStart)
+        pages.finish(refresh)
+        XCTAssertEqual(pages.nextStart, 2)
+        let retry = try XCTUnwrap(pages.firstPage(for: request, refresh: true, cached: []))
+        pages.finish(retry, page: try catalogPage(3))
+        XCTAssertEqual(pages.films.map(\.douban), ["3"])
+
+        var routes = DoubanRoutes()
+        routes.primary.kind = .server
+        let rerouted = BrowsePages.Request(filter: filter, routes: routes)
+        let old = try XCTUnwrap(pages.firstPage(for: rerouted, cached: []))
+        XCTAssertNil(pages.nextStart)
+        filter.section = 1
+        let filtered = BrowsePages.Request(filter: filter, routes: routes)
+        let current = try XCTUnwrap(pages.firstPage(for: filtered, cached: []))
+        pages.finish(current, page: try catalogPage())
+        pages.finish(old, error: "stale")
+        XCTAssertNil(pages.failure)
+        XCTAssertTrue(pages.films.isEmpty)
+        XCTAssertNil(pages.firstPage(for: filtered, cached: []))
+    }
+
     func testHistoryLabels() throws {
         let json = #"{"title":"Film","source_name":"Source","index":1,"total_episodes":1,"play_time":3710,"total_time":7250,"save_time":0}"#
         var entry = try JSONDecoder().decode(WatchEntry.self, from: Data(json.utf8))

@@ -333,6 +333,68 @@ struct SearchView: View {
     }
 }
 
+struct BrowsePages {
+    struct Request: Equatable {
+        let filter: BrowseFilter
+        let routes: DoubanRoutes
+    }
+
+    struct Load: Equatable {
+        let id = UUID()
+        let start: Int
+    }
+
+    private(set) var request: Request?
+    private(set) var films = [Film]()
+    private(set) var pending: Load?
+    var failure: (start: Int, message: String)?
+    private var hasFirstPage = false
+    private var offset: Int?
+
+    // Suspend pagination during refresh, keeping the previous offset if it is cancelled.
+    var nextStart: Int? { pending?.start == 0 ? nil : offset }
+
+    mutating func firstPage(for request: Request, refresh: Bool = false,
+                            cached: @autoclosure () -> [Film]) -> Load? {
+        if self.request == request && hasFirstPage && !refresh { return nil }
+        if self.request?.filter != request.filter || films.isEmpty { films = cached() }
+        if self.request != request {
+            self.request = request
+            hasFirstPage = false
+            offset = nil
+        }
+        return begin(start: 0)
+    }
+
+    mutating func nextPage(for request: Request, start: Int) -> Load? {
+        guard self.request == request, nextStart == start else { return nil }
+        // A returning footer may restart before its cancelled task finishes unwinding.
+        return begin(start: start)
+    }
+
+    private mutating func begin(start: Int) -> Load {
+        let load = Load(start: start)
+        pending = load
+        failure = nil
+        return load
+    }
+
+    mutating func finish(_ load: Load, page: CatalogResult? = nil, error: String? = nil) {
+        guard pending == load else { return }
+        pending = nil
+        guard let page else {
+            if let error { failure = (load.start, error) }
+            return
+        }
+        if load.start == 0 { films.removeAll() }
+        var seen = Set(films.map(\.id))
+        let fresh = page.films.filter { seen.insert($0.id).inserted }
+        films += fresh
+        hasFirstPage = true
+        offset = page.nextStart(after: load.start, added: fresh.count)
+    }
+}
+
 struct BrowseView: View {
     private struct FilterChoice: Identifiable {
         let id: String
@@ -340,18 +402,10 @@ struct BrowseView: View {
         let options: [String]
     }
     @State private var selection: FilterChoice?
-    private struct Request: Equatable {
-        let filter: BrowseFilter
-        let routes: DoubanRoutes
-    }
     @EnvironmentObject private var api: MoonAPI
     @State private var filter: BrowseFilter
-    @State private var displayedFilter: BrowseFilter?
-    @State private var films = [Film]()
-    @State private var nextStart: Int?
-    @State private var error: String?
-    @State private var revision = UUID()
-    @State private var loading = false
+    @State private var pages = BrowsePages()
+    private var request: BrowsePages.Request { .init(filter: filter, routes: api.douban.data) }
     let channel: Channel
     let active: Bool
 
@@ -362,24 +416,26 @@ struct BrowseView: View {
     }
 
     var body: some View {
-        ChannelList(active: active) { results }
-            .sheet(item: $selection) { choice in
-                ChoicePanel(title: choice.title, close: { selection = nil }) {
-                    ChoiceGrid(options: ["全部"] + choice.options, selected: filter.values[choice.id] ?? "全部",
-                               label: { $0 }) { value in
-                        filter.values[choice.id] = value == "全部" ? nil : value
-                        selection = nil
-                    }
+        GeometryReader { viewport in
+            ChannelList(active: active) { results(height: viewport.size.height) }
+                .coordinateSpace(name: channel)
+        }
+        .sheet(item: $selection) { choice in
+            ChoicePanel(title: choice.title, close: { selection = nil }) {
+                ChoiceGrid(options: ["全部"] + choice.options, selected: filter.values[choice.id] ?? "全部",
+                           label: { $0 }) { value in
+                    filter.values[choice.id] = value == "全部" ? nil : value
+                    selection = nil
                 }
             }
-            .refreshable { await load(reset: true, keepResults: true) }
-            .task(id: Request(filter: filter, routes: api.douban.data)) {
-                await load(reset: true, keepResults: displayedFilter == filter)
-            }
+        }
+        .refreshable { await loadFirstPage(refresh: true) }
+        .task(id: request) { await loadFirstPage() }
     }
 
-    private var results: some View {
-        LazyVStack(alignment: .leading, spacing: 16) {
+    private func results(height: CGFloat) -> some View {
+        // Only the poster grid is lazy. The footer needs a stable position as pages are appended.
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 Text(channel.rawValue).font(.title.bold())
                 Spacer()
@@ -401,18 +457,24 @@ struct BrowseView: View {
                     }
                 }
             } else if filter.section > 0 { filters }
-            if displayedFilter != filter || (loading && films.isEmpty) {
+            if pages.request?.filter != filter || (pages.pending != nil && pages.films.isEmpty) {
                 FilmGridSkeleton()
-            } else if !films.isEmpty { FilmGrid(films: films) }
-            if displayedFilter == filter, let error {
-                RetryView(message: error) { Task { await load(reset: nextStart == nil, keepResults: true) } }
-                    .frame(maxWidth: .infinity)
-            } else if displayedFilter == filter, let nextStart {
-                FilmGridSkeleton(count: 3)
-                    .task(id: active) {
-                        if active { await load(reset: false) }
-                    }.id(nextStart)
-            } else if !loading && displayedFilter == filter && films.isEmpty {
+            } else if !pages.films.isEmpty { FilmGrid(films: pages.films) }
+            if pages.request == request, let failure = pages.failure {
+                RetryView(message: failure.message) {
+                    if failure.start == 0 { Task { await loadFirstPage(refresh: true) } }
+                    else { pages.failure = nil } // Restoring the footer starts its pagination task.
+                }.frame(maxWidth: .infinity)
+            } else if pages.request == request, let nextStart = pages.nextStart {
+                FilmGridSkeleton(count: 3).background {
+                    GeometryReader { footer in
+                        let top = footer.frame(in: .named(channel)).minY
+                        if active && height > 0 && top <= height + footer.size.height {
+                            Color.clear.task(id: nextStart) { await loadNextPage(start: nextStart) }
+                        }
+                    }
+                }
+            } else if pages.pending == nil && pages.request == request && pages.films.isEmpty {
                 Text("暂无影片").foregroundStyle(.secondary)
             }
         }
@@ -436,27 +498,26 @@ struct BrowseView: View {
         }
     }
 
-    private func load(reset: Bool, keepResults: Bool = false) async {
-        if reset {
-            revision = UUID()
-            nextStart = nil
-            if !keepResults || films.isEmpty { films = api.cachedHotPage(filter) }
-            displayedFilter = filter
-        } else if loading || nextStart == nil || displayedFilter != filter { return }
-        let start = nextStart ?? 0
-        let id = revision
-        loading = true
-        error = nil
-        defer { if revision == id { loading = false } }
+    private func loadFirstPage(refresh: Bool = false) async {
+        guard !Task.isCancelled,
+              let load = pages.firstPage(for: request, refresh: refresh, cached: api.cachedHotPage(filter)) else { return }
+        await fetch(load)
+    }
+
+    private func loadNextPage(start: Int) async {
+        guard !Task.isCancelled, let load = pages.nextPage(for: request, start: start) else { return }
+        await fetch(load)
+    }
+
+    private func fetch(_ load: BrowsePages.Load) async {
+        let current = request
         do {
-            let page = try await api.browsePage(filter, start: start)
-            guard !Task.isCancelled, revision == id, displayedFilter == filter else { return }
-            if reset { films = [] }
-            var seen = Set(films.map(\.id))
-            let fresh = page.films.filter { seen.insert($0.id).inserted }
-            films += fresh
-            nextStart = page.nextStart(after: start, added: fresh.count)
-        } catch { if !Task.isCancelled && revision == id { self.error = error.localizedDescription } }
+            let page = try await api.browsePage(current.filter, start: load.start)
+            pages.finish(load, page: Task.isCancelled || request != current ? nil : page)
+        } catch {
+            let cancelled = Task.isCancelled || error is CancellationError || request != current
+            pages.finish(load, error: cancelled ? nil : error.localizedDescription)
+        }
     }
 }
 
