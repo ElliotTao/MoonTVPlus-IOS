@@ -29,8 +29,8 @@ struct PlayerScreen: View {
     @State private var resume: Double
     @State private var controls = true
     @State private var hideAt = Date.distantFuture
-    @State private var hint = ""
-    @State private var clearAt = Date.distantPast
+    // Keep a stable reference here. Only PlaybackFeedback observes text updates.
+    @State private var hints = PlaybackHints()
     @State private var preview: Double?
     @GestureState private var scrubTime: Double? = nil
     @State private var origin = 0.0
@@ -94,21 +94,13 @@ struct PlayerScreen: View {
                 if choices.count <= 1 { await refreshSources() }
             }
             .onReceive(timer, perform: tick)
+            .onReceive(engine.rate.$boosting.dropFirst()) { hints.hold($0) }
             .onReceive(systemVolume.changes) { value in
                 guard phase == .active, !closing, cast.device == nil, !draggingVolume else { return }
                 show(SystemVolume.hint(for: value))
             }
-            .onChange(of: engine.boosting) { boosting in
-                let message = "2× 倍速播放"
-                if boosting {
-                    hint = message
-                    clearAt = Date().addingTimeInterval(1.5)
-                } else if hint == message {
-                    hint = ""
-                }
-            }
             .onChange(of: phase) { value in
-                if value != .active && engine.boosting { engine.boosting = false }
+                if value != .active { engine.setBoosting(false) }
                 if value == .inactive { engine.configurePicture() }
                 if value == .background {
                     save()
@@ -252,9 +244,7 @@ struct PlayerScreen: View {
                                  tap: { reveal(!controls) }, doubleTap: doubleTap, hold: pressing, drag: drag)
                     .padding(.top, controls || engine.failure != nil ? 58 : 0)
                     .padding(.bottom, controls ? 110 : 0)
-            }
-            if cast.device == nil && engine.loading && hint.isEmpty && engine.failure == nil {
-                ProgressView().controlSize(.large).allowsHitTesting(false)
+                    .onDisappear { engine.setBoosting(false) }
             }
             if !locked && (controls || engine.failure != nil) {
                 VStack(spacing: 0) {
@@ -287,11 +277,8 @@ struct PlayerScreen: View {
                     Spacer()
                 }.padding(.leading, 10).zIndex(2)
             }
-            if !hint.isEmpty {
-                Text(hint).font(.headline.monospacedDigit())
-                    .padding(.horizontal, 22).padding(.vertical, 14)
-                    .background(.black.opacity(0.76), in: Capsule()).allowsHitTesting(false)
-            }
+            PlaybackFeedback(hints: hints, loading: cast.device == nil && engine.loading && engine.failure == nil)
+                .allowsHitTesting(false)
         }
     }
 
@@ -425,7 +412,7 @@ struct PlayerScreen: View {
                     .disabled(index + 1 >= video.episodes.count).opacity(index + 1 < video.episodes.count ? 1 : 0.35).accessibilityLabel("下一集")
                 Spacer(minLength: 0)
                 Button { panel = .speed } label: { icon("speedometer") }
-                    .accessibilityLabel("播放倍速").accessibilityValue(PlaybackSpeed.label(Double(engine.effectiveSpeed)))
+                    .modifier(SpeedAccessibility(rate: engine.rate))
                 Button { panel = .episodes } label: { icon("list.bullet.rectangle") }.accessibilityLabel("选集")
                 Button { panel = .sources } label: { icon("arrow.triangle.2.circlepath") }.accessibilityLabel("换源")
                 Button {
@@ -537,7 +524,7 @@ struct PlayerScreen: View {
         case .speed:
             ChoiceGrid(options: PlaybackSpeed.options, selected: speed, label: PlaybackSpeed.label) { rate in
                 speed = rate
-                engine.speed = Float(rate)
+                engine.rate.select(Float(rate))
                 panel = nil
             }
         case .more:
@@ -614,8 +601,7 @@ struct PlayerScreen: View {
     }
 
     private func show(_ text: String) {
-        hint = text
-        clearAt = Date().addingTimeInterval(0.95)
+        hints.show(text)
         hideAt = Date().addingTimeInterval(3)
     }
 
@@ -628,7 +614,7 @@ struct PlayerScreen: View {
     }
 
     private func pressing(_ down: Bool) {
-        engine.boosting = down && engine.playing
+        engine.setBoosting(down && engine.playing && phase == .active && !closing)
     }
 
     private func commit() {
@@ -683,7 +669,7 @@ struct PlayerScreen: View {
         if UIApplication.shared.isIdleTimerDisabled != engine.playing {
             UIApplication.shared.isIdleTimerDisabled = engine.playing
         }
-        if !hint.isEmpty && now >= clearAt { hint = "" }
+        hints.expire(at: now)
         if engine.playing && controls && !engine.loading && preview == nil && scrubTime == nil && panel == nil && now >= hideAt {
             reveal(false)
         }
@@ -738,7 +724,7 @@ struct PlayerScreen: View {
         resume = start
         target = source
         preview = nil
-        hint = ""
+        hints.clear()
         reveal(true)
         revision = UUID()
     }
@@ -763,7 +749,7 @@ struct PlayerScreen: View {
             try audio.setCategory(.playback, mode: .moviePlayback)
             try audio.setActive(true)
             engine.autoPicture = background == .picture
-            engine.speed = Float(speed)
+            engine.rate.select(Float(speed))
             let skip = library.skip(video)
             let start = skip.enable ? max(skip.intro_time, resume) : resume
             engine.open(plan, at: start)
@@ -773,5 +759,61 @@ struct PlayerScreen: View {
             guard id == revision, !Task.isCancelled else { return }
             engine.failure = error.localizedDescription
         }
+    }
+}
+
+@MainActor
+final class PlaybackHints: ObservableObject {
+    @Published private(set) var text = ""
+    private var clearAt = Date.distantPast
+    private var showingBoost = false
+
+    func show(_ message: String, now: Date = Date()) {
+        showingBoost = false
+        clearAt = now.addingTimeInterval(0.95)
+        if text != message { text = message }
+    }
+
+    func hold(_ down: Bool, now: Date = Date()) {
+        if down {
+            showingBoost = true
+            clearAt = now.addingTimeInterval(1.5)
+            text = "2× 倍速播放"
+        } else if showingBoost {
+            clear()
+        }
+    }
+
+    func expire(at now: Date) {
+        if !text.isEmpty && now >= clearAt { clear() }
+    }
+
+    func clear() {
+        showingBoost = false
+        if !text.isEmpty { text = "" }
+    }
+}
+
+private struct PlaybackFeedback: View {
+    @ObservedObject var hints: PlaybackHints
+    let loading: Bool
+
+    var body: some View {
+        if !hints.text.isEmpty {
+            Text(hints.text).font(.headline.monospacedDigit())
+                .padding(.horizontal, 22).padding(.vertical, 14)
+                .background(.black.opacity(0.76), in: Capsule())
+        } else if loading {
+            ProgressView().controlSize(.large)
+        }
+    }
+}
+
+private struct SpeedAccessibility: ViewModifier {
+    @ObservedObject var rate: PlaybackRate
+
+    func body(content: Content) -> some View {
+        content.accessibilityLabel("播放倍速")
+            .accessibilityValue(PlaybackSpeed.label(Double(rate.effective)))
     }
 }

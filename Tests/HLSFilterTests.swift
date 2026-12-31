@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import MoonTVPlus
 
@@ -5,14 +6,83 @@ final class HLSFilterTests: XCTestCase {
     @MainActor
     func testHoldRestoresSelectedRate() {
         let engine = PlaybackEngine()
-        engine.speed = 1.25
-        engine.boosting = true
+        engine.rate.select(1.25)
+        engine.setBoosting(true)
         XCTAssertEqual(engine.effectiveSpeed, 2)
-        engine.boosting = false
+        engine.setBoosting(false)
         XCTAssertEqual(engine.effectiveSpeed, 1.25)
-        engine.boosting = true
+        engine.setBoosting(true)
+        engine.pause()
+        XCTAssertEqual(engine.effectiveSpeed, 1.25)
+        engine.setBoosting(true)
         engine.stop()
         XCTAssertEqual(engine.effectiveSpeed, 1.25)
+    }
+
+    @MainActor
+    func testHoldOnlyWritesEffectiveRateChanges() {
+        for speed in PlaybackSpeed.options.map({ Float($0) }) {
+            var writes = [Float]()
+            let rate = PlaybackRate { writes.append($0) }
+            rate.select(speed)
+            writes.removeAll()
+            for _ in 0..<10 {
+                rate.hold(true)
+                rate.hold(true)
+                rate.select(speed)
+                XCTAssertEqual(rate.effective, 2)
+                rate.hold(false)
+                rate.hold(false)
+                XCTAssertEqual(rate.effective, speed)
+            }
+            let expected = speed == 2 ? [] : Array(repeating: [Float(2), speed], count: 10).flatMap { $0 }
+            XCTAssertEqual(writes, expected)
+        }
+    }
+
+    @MainActor
+    func testChangingSelectionWhileHoldingOnlyAppliesOnRelease() {
+        var writes = [Float]()
+        let rate = PlaybackRate { writes.append($0) }
+        rate.hold(true)
+        rate.select(1.25)
+        rate.select(1.5)
+        XCTAssertEqual(writes, [2])
+        rate.hold(false)
+        XCTAssertEqual(writes, [2, 1.5])
+    }
+
+    @MainActor
+    func testHoldDoesNotInvalidatePlayerScreen() {
+        let engine = PlaybackEngine()
+        var redraws = 0
+        let token = engine.objectWillChange.sink { redraws += 1 }
+        engine.setBoosting(true)
+        engine.setBoosting(false)
+        token.cancel()
+        XCTAssertEqual(redraws, 0)
+    }
+
+    @MainActor
+    func testBoostHintExpiresOnceAndReleasePreservesVolumeHint() {
+        let hints = PlaybackHints()
+        let now = Date()
+        hints.hold(true, now: now)
+        hints.expire(at: now.addingTimeInterval(1.49))
+        XCTAssertEqual(hints.text, "2× 倍速播放")
+        hints.expire(at: now.addingTimeInterval(1.5))
+        XCTAssertTrue(hints.text.isEmpty)
+        hints.hold(false)
+        hints.hold(true, now: now)
+        hints.hold(false)
+        XCTAssertTrue(hints.text.isEmpty)
+        hints.hold(true, now: now)
+        let volume = SystemVolume.hint(for: 0.5)
+        hints.show(volume, now: now)
+        hints.hold(false)
+        XCTAssertEqual(hints.text, volume)
+        hints.expire(at: now.addingTimeInterval(1))
+        XCTAssertTrue(hints.text.isEmpty)
     }
 
     let base = URL(string: "https://cdn.example/a/video.m3u8")!

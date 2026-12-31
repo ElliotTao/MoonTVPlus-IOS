@@ -3,6 +3,35 @@ import AVFoundation
 import AVKit
 import SwiftUI
 
+// Only the speed control and the transient hint need to observe a hold.
+@MainActor
+final class PlaybackRate: ObservableObject {
+    @Published private(set) var selected: Float = 1
+    @Published private(set) var boosting = false
+    var effective: Float { target(holding: boosting) }
+    private let apply: (Float) -> Void
+
+    init(apply: @escaping (Float) -> Void) {
+        self.apply = apply
+    }
+
+    func target(holding: Bool) -> Float { holding ? 2 : selected }
+
+    func select(_ speed: Float) {
+        guard selected != speed else { return }
+        if !boosting { apply(speed) }
+        selected = speed
+    }
+
+    func hold(_ down: Bool) {
+        guard boosting != down else { return }
+        // Set the rate before publishing the hint and accessibility updates.
+        let next = target(holding: down)
+        if next != effective { apply(next) }
+        boosting = down
+    }
+}
+
 enum VideoAspect: String, CaseIterable {
     case original = "原始比例", fill = "铺满屏幕", wide = "16:9", classic = "4:3"
 
@@ -61,9 +90,10 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     private var subtitle: (any SubtitleInfo)?
     var webPosition: Double { filtered ? plan?.serverTime(position) ?? position : position }
     var webDuration: Double { filtered ? duration + (plan?.removed ?? 0) : duration }
-    @Published var speed: Float = 1 { didSet { player?.playbackRate = effectiveSpeed } }
-    @Published var boosting = false { didSet { player?.playbackRate = effectiveSpeed } }
-    var effectiveSpeed: Float { boosting ? 2 : speed }
+    private(set) lazy var rate = PlaybackRate { [weak self] target in
+        self?.applyRate(target)
+    }
+    var effectiveSpeed: Float { rate.effective }
 
     private var player: (any MediaPlayerProtocol)?
     private var plan: PlaybackPlan?
@@ -73,6 +103,27 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     private var resumeAt = 0.0
     private(set) var ended = false
     private var filtered = false
+    #if DEBUG
+    private let rateTrace = PlaybackRateTrace()
+    #endif
+
+    private func applyRate(_ target: Float) {
+        guard let player, player.isReadyToPlay, player.playbackRate != target else { return }
+        player.playbackRate = target
+    }
+
+    func setBoosting(_ down: Bool) {
+        guard rate.boosting != down else { return }
+        #if DEBUG
+        if let player {
+            rateTrace.measure(player, down: down, target: rate.target(holding: down)) {
+                rate.hold(down)
+            }
+            return
+        }
+        #endif
+        rate.hold(down)
+    }
 
     func open(_ plan: PlaybackPlan, at start: Double) {
         self.plan = plan
@@ -115,6 +166,9 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         if attempt.native { engine = KSAVPlayer(url: url, options: options) }
         else { engine = KSMEPlayer(url: url, options: options) }
         player = engine
+        #if DEBUG
+        rateTrace.attach(engine, filtered: filtered)
+        #endif
         surface = engine.view
         engine.contentMode = contentMode
         engine.delegate = self
@@ -134,6 +188,9 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     private func releasePlayer() {
+        #if DEBUG
+        rateTrace.cancelSample()
+        #endif
         seeking = UUID()
         timeout?.cancel()
         if pipActive { player?.pipController?.stopPictureInPicture() }
@@ -157,7 +214,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     func stop() {
         releasePlayer()
-        boosting = false
+        rate.hold(false)
         plan = nil
         attempts.removeAll()
         playing = false
@@ -215,9 +272,12 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     func pause() {
-        boosting = false
         playing = false
         player?.pause()
+        setBoosting(false)
+        #if DEBUG
+        rateTrace.cancelSample()
+        #endif
     }
 
     func seekFromOriginal(_ seconds: Double) {
@@ -226,6 +286,9 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     func seek(_ seconds: Double) {
         guard let player, player.isReadyToPlay, duration > 0, seconds.isFinite else { return }
+        #if DEBUG
+        rateTrace.cancelSample()
+        #endif
         let target = max(0, min(seconds, duration - 0.1))
         ended = false
         objectWillChange.send()
@@ -242,7 +305,7 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
 
     func readyToPlay(player: some MediaPlayerProtocol) {
         guard player === self.player else { return }
-        player.playbackRate = effectiveSpeed
+        applyRate(effectiveSpeed)
         tick()
         loadTracks()
         let start = filtered ? plan?.localTime(resumeAt) ?? resumeAt : resumeAt
@@ -340,7 +403,11 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
     }
 
     func changeLoadState(player: some MediaPlayerProtocol) {
-        if player === self.player { tick() }
+        guard player === self.player else { return }
+        #if DEBUG
+        rateTrace.loadChanged(player)
+        #endif
+        tick()
     }
     func changeBuffering(player: some MediaPlayerProtocol, progress: Int) {}
     func playBack(player: some MediaPlayerProtocol, loopCount: Int) {}
@@ -349,7 +416,10 @@ final class PlaybackEngine: NSObject, ObservableObject, MediaPlayerDelegate, AVP
         guard player === self.player else { return }
         if error != nil || !player.isReadyToPlay { recover(); return }
         ended = true
-        boosting = false
+        setBoosting(false)
+        #if DEBUG
+        rateTrace.cancelSample()
+        #endif
         playing = false
         loading = false
     }
